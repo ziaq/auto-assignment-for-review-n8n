@@ -1,0 +1,3847 @@
+{
+  "name": "[review] Автоназначение ревьюверов (новый)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/5 8-21 * * 1-6"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2816,
+        384
+      ],
+      "id": "3d85bbbb-0a0c-4d9b-a318-9841a0aa0bba",
+      "name": "Триггер: задачи в ревью"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2832,
+        960
+      ],
+      "id": "abe0a0ff-c493-4de6-9ff7-72ab8ae3b05a",
+      "name": "Триггер: утренний синк конфига"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7,
+              "triggerAtMinute": 55
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2848,
+        1696
+      ],
+      "id": "0c1489fa-b997-4fc7-9de6-66eed8b74126",
+      "name": "Триггер: понедельник сброс нагрузки"
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "getAll",
+        "options": {
+          "fields": "summary,description,customfield_11203,customfield_10436,customfield_22207,labels,created",
+          "jql": "project in (Gambit) and (type = Задача and status in (Ревью) or type = Ошибка and status in (Ревью)) or project in (EXP) and component in (exp:web, exp:web:gambit) and status in (Ревью)"
+        }
+      },
+      "id": "51292bfc-563b-4862-b453-2f5f42da8ada",
+      "name": "Получить тикеты в ревью из Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -2576,
+        384
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const fields = $input.item.json.fields;\nconst mrField = [fields?.customfield_11203, fields?.customfield_10436]\n  .filter(Boolean)\n  .filter(item => item.includes('gitlab.dev.ivi.ru'))\n  .pop()\n  || '';\n\nconst merge_request_urls = mrField\n  .replaceAll(' ', '')\n  .split('\\n')\n  .filter(url => url.includes('/web/'))\n  .filter(Boolean);\n\nif (!merge_request_urls.length) {\n  return {\n    data: [{\n      jiraKey: $input.item.json.key,\n    }]\n  }\n}\n\nreturn {\n  data: merge_request_urls.map((url) => {\n    const parts = url\n      .split('https://gitlab.dev.ivi.ru/')[1]\n      .split('/')\n    \n    return {\n      url,\n      group: parts[0],\n      project: parts[1],\n      iid: parts[4],\n      summary: fields.summary,\n      description: fields.description,\n      jiraKey: $input.item.json.key,\n      created: $input.item.json.fields.created,\n    }\n  }),\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2336,
+        384
+      ],
+      "id": "b2c53417-d5bf-420e-9cd8-dbb7fb60b3e2",
+      "name": "Взять ссылки на MR из тикета"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "data",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -2096,
+        384
+      ],
+      "id": "49877c5a-12bf-42f2-bfab-f789c4e12d58",
+      "name": "Разделить тикеты по MR"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const splitItem = $('Разделить тикеты по MR').itemMatching($itemIndex).json ?? $json;\nconst jiraIssue = $('Получить тикеты в ревью из Jira').itemMatching($itemIndex).json ?? {};\n\nreturn {\n  json: {\n    ...splitItem,\n    _main_index: $itemIndex,\n    jira_data: jiraIssue,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1856,
+        384
+      ],
+      "id": "67f203e4-b417-44f4-a20c-3ffc0e574e5d",
+      "name": "Подготовить данные тикета и MR"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst grouped = {};\n\nfor (const item of items) {\n  const mrUrl = item.json.url;\n  const fallbackKey = item.json.jiraKey ? `jira:${item.json.jiraKey}` : `row:${item.index}`;\n  const groupKey = mrUrl || fallbackKey;\n\n  const created = new Date(item.json.created || 0).getTime();\n  if (!grouped[groupKey]) {\n    grouped[groupKey] = item;\n    continue;\n  }\n\n  const existingCreated = new Date(grouped[groupKey].json.created || 0).getTime();\n  if (created < existingCreated) {\n    grouped[groupKey] = item;\n  }\n}\n\nreturn Object.values(grouped);"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1616,
+        384
+      ],
+      "id": "b795dc57-f2bd-4fb0-a711-3a50c5e4d0a3",
+      "name": "Оставить один тикет на MR"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2cf8b1aa-f4cb-4ab9-8c6d-8840dc8b2001",
+              "leftValue": "={{ ((($json.jira_data && $json.jira_data.fields && $json.jira_data.fields.labels) ? $json.jira_data.fields.labels : [])).includes('n8n_invalid_mr_error_sent') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d7b01633-de71-4123-abed-cbc1da1ea38d",
+      "name": "Пропустить тикеты с ошибкой MR",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        -1424,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a9df07bf-6920-40f3-b0be-f5939d2fdfc9",
+              "leftValue": "={{ $json.jira_data.fields.labels }}",
+              "rightValue": "n8n_invalid_branch_error_sent",
+              "operator": {
+                "type": "array",
+                "operation": "notContains",
+                "rightType": "any"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4ba2c143-a7c2-42a4-ac4e-8621d95882a4",
+      "name": "Пропустить тикеты с ошибкой ветки",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        -1184,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $json ?? {};\nconst jiraData = source.jira_data ?? {};\nconst jiraKey = source.jiraKey ? String(source.jiraKey).toUpperCase() : (jiraData.key ? String(jiraData.key).toUpperCase() : null);\nconst branchValue = jiraData.fields?.customfield_10436 || '';\nconst jiraIdRegex = /[A-Z]+-\\d+\\b/g;\nconst branchTicket = branchValue.match(jiraIdRegex)?.[0]?.toUpperCase() || null;\n\nconst reason = !branchValue\n  ? 'jira_branch_field_empty'\n  : (!branchTicket ? 'jira_branch_without_ticket_id' : (jiraKey && branchTicket !== jiraKey ? 'jira_branch_ticket_mismatch' : null));\n\nreturn {\n  json: {\n    ...source,\n    _jira_branch_validation: {\n      jiraKey,\n      branchValue,\n      branchTicket,\n      hasError: Boolean(reason),\n      reason,\n    },\n  },\n};"
+      },
+      "id": "24fc76e1-c73c-41c0-87e2-816cb91cbd77",
+      "name": "Проверить поле Ветка в Jira",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -944,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "9f760dbe-616b-4061-8940-bde75c76f448",
+              "leftValue": "={{ $json._jira_branch_validation && $json._jira_branch_validation.hasError === false }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "eb7f2023-1bcd-44a5-9134-1b4dfd893a2f",
+      "name": "Поле Ветка заполнено правильно?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -704,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "bd8d82fa-3fdd-4f1e-9df1-4d6fd7b6a111",
+              "leftValue": "={{ !!$json.url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "399f7d03-1223-462d-93d6-9128e3c70a74",
+      "name": "Ссылка на MR указана?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -464,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://gitlab.dev.ivi.ru/api/v4/projects/{{ $json.group }}%2F{{ $json.project }}/merge_requests/{{ $json.iid }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gitlabApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "12daeeab-2103-4293-841a-dba204ffb4ee",
+      "name": "Получить MR для ранней проверки",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -224,
+        96
+      ],
+      "credentials": {
+        "gitlabApi": {
+          "id": "IuRXYZmAwVzgzIGV",
+          "name": "GitLab web group"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const error = $json.error;\n\nif (error) {\n  const mrUrl = $input.item.json.url || 'EMPTY';\n  const details = error.description || error.message || JSON.stringify(error);\n\n  throw new Error([\n    'Не удалось получить MR из GitLab',\n    `MR: ${mrUrl}.`,\n    `Причина: ${details}.`,\n  ].join('\\n'));\n}\n\nreturn $input.item;"
+      },
+      "id": "83c57cea-3870-4db6-88d4-34e40c7059f4",
+      "name": "Остановить при ошибке ранней загрузки MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        32,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const toText = (value) => (value === null || value === undefined ? '' : String(value));\nconst upper = (value) => toText(value).toUpperCase();\nconst ticketRegex = /\\b[A-Z][A-Z0-9]*-\\d+\\b/g;\n\nconst extractAllTickets = (value) => {\n  const normalized = upper(value).replace(/[–—−]/g, '-');\n  const matches = normalized.match(ticketRegex) || [];\n  return [...new Set(matches)];\n};\n\nlet original = {};\ntry {\n  original = $('Ссылка на MR указана?').itemMatching($itemIndex).json ?? {};\n} catch {\n  original = {};\n}\n\nconst mr = $json ?? {};\n\nconst jiraIssueKey = upper(original.jiraKey || original.jira_data?.key).trim();\nconst jiraLabels = Array.isArray(original.jira_data?.fields?.labels)\n  ? original.jira_data.fields.labels\n  : (Array.isArray(original.labels) ? original.labels : []);\n\nconst sourceBranch = toText(mr.source_branch);\nconst mrTitle = toText(mr.title);\nconst mrUrl = toText(mr.web_url || original.url);\n\nconst branchTickets = extractAllTickets(sourceBranch);\nconst titleTickets = extractAllTickets(mrTitle);\nconst allTickets = [...new Set(titleTickets)];\n\nconst branchTicket = branchTickets[0] || null;\nconst titleTicket = titleTickets[0] || null;\n\nlet hasTicketMismatch = false;\nlet mismatchReason = null;\n\nif (!jiraIssueKey) {\n  hasTicketMismatch = true;\n  mismatchReason = 'jira_ticket_key_missing';\n} else if (!mrTitle || titleTickets.length === 0) {\n  hasTicketMismatch = true;\n  mismatchReason = 'mr_ticket_not_found_in_branch_or_title';\n} else if (!titleTickets.includes(jiraIssueKey)) {\n  hasTicketMismatch = true;\n  mismatchReason = 'mr_ticket_does_not_match_jira_key';\n}\n\nreturn {\n  json: {\n    ...original,\n    _mr_ticket_validation: {\n      jiraIssueKey,\n      jiraLabels,\n      branchTicket,\n      titleTicket,\n      branchTickets,\n      titleTickets,\n      allTickets,\n      hasTicketMismatch,\n      mismatchReason,\n      sourceBranch,\n      mrTitle,\n      mrUrl,\n    },\n  },\n};"
+      },
+      "id": "3246303a-f6b5-4f83-ade9-b91f959fe040",
+      "name": "Сверить Jira key с MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ ($json._mr_ticket_validation && $json._mr_ticket_validation.hasTicketMismatch) ? 'true' : 'false' }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "38778973-5c02-4c9b-8dd0-4149959690cd",
+      "name": "Есть ошибка в Jira key MR?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        512,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "get",
+        "issueKey": "={{ $json._mr_ticket_validation.jiraIssueKey }}",
+        "additionalFields": {
+          "fields": "assignee"
+        }
+      },
+      "id": "d1cf0ed4-c5ba-4c5a-9d78-923c4e57727f",
+      "name": "Получить исполнителя для ошибки MR",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        736,
+        -256
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "update",
+        "issueKey": "={{ $json.key }}",
+        "updateFields": {
+          "customFieldsUi": {
+            "customFieldsValues": [
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "labels",
+                  "mode": "id"
+                },
+                "fieldValue": "={{ [...new Set([...( $('Сверить Jira key с MR').itemMatching($itemIndex).json._mr_ticket_validation.jiraLabels || []), 'n8n_invalid_mr_error_sent'])] }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "b6e376ff-d3b6-48e6-860b-a4c165788c59",
+      "name": "Пометить ошибку MR в Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        976,
+        -256
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const validationItem = $('Сверить Jira key с MR').itemMatching($itemIndex).json || {};\nconst assigneeItem = $('Получить исполнителя для ошибки MR').itemMatching($itemIndex).json || {};\n\nconst validation = validationItem._mr_ticket_validation || {};\n\nconst jiraKey = validation.jiraIssueKey || validationItem.jiraKey || assigneeItem.key || 'EMPTY';\nconst ticketUrl = `https://jira.ivi.ru/browse/${jiraKey}`;\nconst mrUrl = validation.mrUrl || validationItem.url || 'EMPTY';\n\nconst assignee = assigneeItem.fields?.assignee || {};\nconst assigneeTag = assignee?.emailAddress?.split('@')[0] || assignee?.name || 'EMPTY';\n\nthrow new Error([\n  'Тикет в MR не совпадает с Jira-ключом тикета.',\n  'Укажи корректную ссылку на MR в Jira.',\n  `Тикет: ${ticketUrl}.`,\n  `MR: ${mrUrl}.`,\n  `FYI @${assigneeTag}.`,\n].join('\\n'));"
+      },
+      "id": "39938cf0-46ac-4b93-bfdd-10a18709606f",
+      "name": "Остановить workflow с ошибкой MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1216,
+        -256
+      ]
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "get",
+        "issueKey": "={{ $json.jiraKey }}",
+        "additionalFields": {
+          "fields": "assignee,labels"
+        }
+      },
+      "id": "ad92a79f-9768-4390-a97a-91fd9463d1ae",
+      "name": "Получить исполнителя для ошибки ссылки на MR",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -224,
+        -240
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "update",
+        "issueKey": "={{ $('Подготовить данные тикета и MR').itemMatching($itemIndex).json.jira_data.key }}",
+        "updateFields": {
+          "serverLabels": "={{ [...($('Подготовить данные тикета и MR').itemMatching($itemIndex).json.jira_data.fields.labels || []), 'n8n_invalid_mr_error_sent'] }}"
+        }
+      },
+      "id": "4ccf05ff-8d54-4e25-8518-e6a81ab3aab5",
+      "name": "Пометить ошибку ссылки на MR в Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        32,
+        -240
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $('Ссылка на MR указана?').itemMatching($itemIndex).json ?? {};\nconst issue = $('Получить исполнителя для ошибки ссылки на MR').itemMatching($itemIndex).json ?? {};\nconst assignee = issue.fields?.assignee ?? null;\nconst assigneeTag = assignee?.emailAddress?.split('@')[0] || assignee?.name || 'EMPTY';\nconst mrValue = source.url || source.jira_data?.fields?.customfield_11203 || source.jira_data?.fields?.customfield_10436 || 'EMPTY';\nconst jiraKey = source.jiraKey || source.jira_data?.key || issue.key || 'EMPTY';\n\nthrow new Error([\n  `Невалидное значение поля MR: ${mrValue}.`,\n  'Укажи корректную ссылку на MR в Jira.',\n  `Тикет: https://jira.ivi.ru/browse/${jiraKey}.`,\n  `FYI @${assigneeTag}.`,\n].join('\\n'));"
+      },
+      "id": "253c8d3f-7a2e-4dd5-b452-abc636e93cf3",
+      "name": "Остановить workflow с ошибкой ссылки на MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://gitlab.dev.ivi.ru/api/v4/projects/{{ $json.group }}%2F{{ $json.project }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gitlabApi",
+        "options": {}
+      },
+      "id": "85c2d359-b19b-4cb0-9deb-6d5c29ea3677",
+      "name": "Получить id проекта GitLab",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        704,
+        352
+      ],
+      "credentials": {
+        "gitlabApi": {
+          "id": "IuRXYZmAwVzgzIGV",
+          "name": "GitLab web group"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://gitlab.dev.ivi.ru/api/v4/projects/{{ $json.id }}/merge_requests/{{ $('Оставить один тикет на MR').itemMatching($itemIndex).json.iid }}/?per_page=200&state=closed&_r={{ Math.random() }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gitlabApi",
+        "options": {}
+      },
+      "id": "bd3be111-7fab-48a3-bf8d-1c6d22c55458",
+      "name": "Получить MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        944,
+        352
+      ],
+      "credentials": {
+        "gitlabApi": {
+          "id": "IuRXYZmAwVzgzIGV",
+          "name": "GitLab web group"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $('Оставить один тикет на MR').itemMatching($itemIndex).json ?? {};\nconst projectInfo = $('Получить id проекта GitLab').itemMatching($itemIndex).json ?? {};\nconst mrResponse = $json ?? {};\nconst mrError = mrResponse.error ?? null;\nconst mrData = mrError ? {} : mrResponse;\nconst jiraTicketId = source.jiraKey || source.jira_data?.key || 'EMPTY';\nconst branchName = mrData.source_branch || source.jira_data?.fields?.customfield_10436 || '';\nconst title = mrData.title || source.summary || '';\nconst branchTicket = (branchName.match(/[A-Z]+-\\d+/) || [null])[0];\nconst titleTicket = (title.match(/[A-Z]+-\\d+/) || [null])[0];\n\nreturn {\n  json: {\n    merge_request: {\n      ...mrData,\n      project_id: mrData.project_id || projectInfo.id || null,\n      iid: mrData.iid || source.iid || null,\n      web_url: mrData.web_url || source.url || null,\n      jira_ticket_url: `https://jira.ivi.ru/browse/${jiraTicketId}`,\n      jira_ticket_id: jiraTicketId,\n      reviewers: Array.isArray(mrData.reviewers) ? mrData.reviewers : [],\n      draft: !!mrData.draft,\n      work_in_progress: !!mrData.work_in_progress,\n      has_conflicts: !!mrData.has_conflicts,\n      diverged_commits_count: mrData.diverged_commits_count || 0,\n      has_reviewers_assigned_label: Array.isArray(mrData.labels) ? mrData.labels.includes('reviewers_assigned') : false,\n      load_error: mrError,\n    },\n    _mr_ticket_validation: {\n      jiraIssueKey: jiraTicketId,\n      branchTicket,\n      titleTicket,\n      sourceBranch: branchName,\n      mrTitle: title,\n      mrUrl: mrData.web_url || source.url || 'EMPTY',\n      hasMrTitleTicketMismatch: !!titleTicket && branchTicket !== titleTicket,\n    },\n    jira_data: source.jira_data,\n  },\n};"
+      },
+      "id": "546537a1-1a3d-43f9-90c2-be725d12c864",
+      "name": "Подготовить данные MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1184,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "17752d0f-5d3e-43a5-89a6-b0fa3a328fc8",
+              "leftValue": "={{ $json.merge_request }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1424,
+        352
+      ],
+      "id": "ef80b0d5-d7e4-49bf-9680-cf3b87ba1b20",
+      "name": "Есть данные MR?"
+    },
+    {
+      "parameters": {
+        "url": "=https://gitlab.dev.ivi.ru/api/v4/projects/{{ $json.merge_request.project_id }}/merge_requests/{{ $json.merge_request.iid }}/changes?include_diverged_commits_count=1&_r={{ Math.random() }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gitlabApi",
+        "options": {}
+      },
+      "id": "1790ad3b-c24f-47d3-a6dd-41f44fdad31f",
+      "name": "Получить changes MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1664,
+        352
+      ],
+      "credentials": {
+        "gitlabApi": {
+          "id": "IuRXYZmAwVzgzIGV",
+          "name": "GitLab web group"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const current = $json ?? {};\nif (!current.error) {\n  return { json: current };\n}\n\nconst source = $('Оставить один тикет на MR').itemMatching($itemIndex).json ?? {};\nconst jiraKey = source.jiraKey || source.merge_request?.jira_ticket_id || 'EMPTY';\nconst jiraUrl = `https://jira.ivi.ru/browse/${jiraKey}`;\nconst mrUrl = source.url || source.merge_request?.web_url || 'EMPTY';\nconst mrRef = source.group && source.project && source.iid\n  ? `${source.group}/${source.project}!${source.iid}`\n  : 'EMPTY';\n\nthrow new Error([\n  'Не удалось загрузить данные merge request из GitLab.',\n  `Тикет: ${jiraUrl}.`,\n  `MR: ${mrUrl}.`,\n  `MR ref: ${mrRef}.`,\n  `Ошибка GitLab: ${current.error.message || 'EMPTY'}.`,\n].join('\\n'));"
+      },
+      "id": "4fc2e454-a624-41ab-ae12-c1baed593008",
+      "name": "Остановить при ошибке загрузки MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1904,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const allData = $('Есть данные MR?').all();\nconst singleMrData = $json;\n\nconst response = allData.find((responseItem) => {\n  const mergeRequest = responseItem.json?.merge_request;\n  return mergeRequest?.id === singleMrData.id\n    || (\n      String(mergeRequest?.iid || '') === String(singleMrData.iid || '')\n      && Number(mergeRequest?.project_id || 0) === Number(singleMrData.project_id || 0)\n    )\n    || mergeRequest?.web_url === singleMrData.web_url;\n});\n\nif (!response || !response.json || !response.json.merge_request) {\n  throw new Error([\n    'Не удалось сопоставить merge request после загрузки changes.',\n    `MR: ${singleMrData.web_url || 'EMPTY'}.`,\n    `MR id: ${singleMrData.id || 'EMPTY'}.`,\n    `MR ref: ${singleMrData.references?.full || 'EMPTY'}.`,\n  ].join('\\n'));\n}\n\nconst baseMergeRequest = response.json.merge_request ?? {};\n\nresponse.json.merge_request = {\n  ...singleMrData,\n  ...baseMergeRequest,\n  id: singleMrData.id ?? baseMergeRequest.id ?? null,\n  project_id: singleMrData.project_id ?? baseMergeRequest.project_id ?? null,\n  iid: String(singleMrData.iid ?? baseMergeRequest.iid ?? ''),\n  web_url: singleMrData.web_url || baseMergeRequest.web_url || null,\n  title: singleMrData.title || baseMergeRequest.title || '',\n  source_branch: singleMrData.source_branch || baseMergeRequest.source_branch || '',\n  target_branch: singleMrData.target_branch || baseMergeRequest.target_branch || '',\n  reviewers: Array.isArray(singleMrData.reviewers) ? singleMrData.reviewers : (baseMergeRequest.reviewers || []),\n  draft: !!(singleMrData.draft ?? baseMergeRequest.draft),\n  work_in_progress: !!(singleMrData.work_in_progress ?? baseMergeRequest.work_in_progress),\n  has_conflicts: !!(singleMrData.has_conflicts ?? baseMergeRequest.has_conflicts),\n  diverged_commits_count: singleMrData.diverged_commits_count ?? baseMergeRequest.diverged_commits_count ?? 0,\n  has_reviewers_assigned_label: Array.isArray(singleMrData.labels)\n    ? singleMrData.labels.includes('reviewers_assigned')\n    : !!baseMergeRequest.has_reviewers_assigned_label,\n  jira_ticket_url: baseMergeRequest.jira_ticket_url,\n  jira_ticket_id: baseMergeRequest.jira_ticket_id,\n  reviewContext: {\n    ...(baseMergeRequest.reviewContext || {}),\n    changedFilesCount: singleMrData?.changes_count ?? baseMergeRequest?.reviewContext?.changedFilesCount ?? 'unknown',\n  },\n  is_successful_pipeline: singleMrData?.pipeline?.status === 'success' || singleMrData?.head_pipeline?.status === 'success' || singleMrData?.head_pipeline?.status === 'manual',\n  is_failed_pipeline: singleMrData?.pipeline?.status === 'failed' || singleMrData?.head_pipeline?.status === 'failed',\n  changedPathList: Array.isArray(singleMrData.changes) ? singleMrData.changes.map((item) => item.old_path) : [],\n  load_error: null,\n  author_name: singleMrData.author?.username || singleMrData.author?.name || baseMergeRequest.author_name || '',\n};\n\nreturn response;"
+      },
+      "id": "4d70a63d-35c1-4315-a3bb-6025306f6572",
+      "name": "Собрать MR после changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2096,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const mr = $json.merge_request ?? {};\nconst missingFields = [];\n\nif (!mr.project_id) missingFields.push('project_id');\nif (!mr.iid) missingFields.push('iid');\nif (!mr.web_url) missingFields.push('web_url');\nif (!mr.title) missingFields.push('title');\nif (!mr.author_name) missingFields.push('author_name');\nif (!Array.isArray(mr.reviewers)) missingFields.push('reviewers');\n\nif (missingFields.length) {\n  throw new Error([\n    'Остановка workflow: данные merge request заполнены не полностью.',\n    `Тикет: ${mr.jira_ticket_url || 'EMPTY'}.`,\n    `MR: ${mr.web_url || 'EMPTY'}.`,\n    `Не хватает полей: ${missingFields.join(', ')}.`,\n    `Автор: ${mr.author_name || 'EMPTY'}.`,\n    `Название: ${mr.title || 'EMPTY'}.`,\n  ].join('\\n'));\n}\n\nif (mr.load_error) {\n  throw new Error([\n    'Остановка workflow: merge request был загружен с ошибкой.',\n    `Тикет: ${mr.jira_ticket_url || 'EMPTY'}.`,\n    `MR: ${mr.web_url || 'EMPTY'}.`,\n    `Ошибка GitLab: ${mr.load_error.message || mr.load_error.name || 'EMPTY'}.`,\n  ].join('\\n'));\n}\n\nreturn $input.item;"
+      },
+      "id": "7bdca28e-6149-4924-8403-9b1d7d50b5ac",
+      "name": "Проверить данные MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "81f67c23-4b70-449a-adc1-3e3dd3a5c6b8",
+              "leftValue": "={{ !!$json.merge_request.is_successful_pipeline }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "12112980-0521-424b-b118-c0479e78b143",
+              "leftValue": "={{ $json.merge_request.has_conflicts }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d852dc88-0d96-4d49-9b5a-0726674e4b35",
+      "name": "Пайплайн успешен и нет конфликтов?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3232,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "get",
+        "issueKey": "={{ ($json._jira_branch_validation && $json._jira_branch_validation.jiraKey) || $json.jiraKey }}",
+        "additionalFields": {
+          "fields": "assignee"
+        }
+      },
+      "id": "797162b3-c2fa-4068-a34e-78efbb892032",
+      "name": "Получить исполнителя для ошибки ветки",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -224,
+        -480
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "update",
+        "issueKey": "={{ $('Проверить поле Ветка в Jira').itemMatching($itemIndex).json.jira_data.key }}",
+        "updateFields": {
+          "serverLabels": "={{ [...($('Проверить поле Ветка в Jira').itemMatching($itemIndex).json.jira_data.fields.labels || []), 'n8n_invalid_branch_error_sent'] }}"
+        }
+      },
+      "id": "d669fbf7-903d-42db-83c2-ef680af191f0",
+      "name": "Пометить ошибку ветки в Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        16,
+        -480
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const validation = $('Проверить поле Ветка в Jira').itemMatching($itemIndex).json._jira_branch_validation ?? {};\nconst jiraKey = validation.jiraKey || 'EMPTY';\nconst branchValue = validation.branchValue || 'EMPTY';\nconst jiraUrl = `https://jira.ivi.ru/browse/${jiraKey}`;\n\nconst assigneeIssue = $('Получить исполнителя для ошибки ветки').itemMatching($itemIndex).json;\nconst assignee = assigneeIssue?.fields?.assignee || {};\nconst assigneeTag = (assignee.emailAddress?.split('@')[0] || assignee.name || '').trim();\n\nlet detailsLine = 'В поле \"Ветка\" должна быть указана git-ветка формата branch_name_PROJECT-77777.';\nif (validation.reason === 'jira_branch_ticket_mismatch' && validation.jiraKey) {\n  detailsLine = `В поле \"Ветка\" должна быть указана git-ветка с номером текущего тикета: branch_name_${validation.jiraKey}.`;\n}\n\nconst lines = [\n  `Невалидное значение поля \"Ветка\": ${branchValue}.`,\n  detailsLine,\n  `Тикет: ${jiraUrl}.`,\n];\n\nif (assigneeTag) {\n  lines.push(`FYI @${assigneeTag}.`);\n}\n\nthrow new Error(lines.join('\\n'));"
+      },
+      "id": "b23e0f8f-e214-4716-b967-8fa09ac78523",
+      "name": "Остановить workflow с ошибкой ветки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        -480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "Xq5bLUnM5WB3zZgQ",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "id": "d9a31d8e-4590-4b4b-a257-b53fab9921d5",
+      "name": "Получить список отпускников",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3840,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const vacationUsernames = [...new Set(\n  $input.all()\n    .map((item) => item.json?.name || item.json?.username)\n    .filter(Boolean)\n    .map((value) => String(value).trim().toLowerCase())\n)];\n\nreturn [{\n  json: {\n    vacation_usernames: vacationUsernames,\n  },\n}];"
+      },
+      "id": "bb571b8c-25ff-4a46-847c-2bf6db6745ea",
+      "name": "Собрать отпускников",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "hMlWhUw5ny8xNEf6",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "id": "70e94772-744e-470c-84cc-8b2f2664578c",
+      "name": "Получить нагрузку ревьюеров",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3840,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst reviewerLoad = items\n  .map((item) => {\n    const row = item.json ?? {};\n    const username = String(row.username ?? '').trim();\n    const gitlabUserId = Number(row.gitlab_user_id ?? row.gitlabId ?? 0);\n    const queueOrder = Number(row.queue_order ?? row.queueOrder ?? Number.MAX_SAFE_INTEGER);\n    const assignedTotal = Number(row.assigned_total ?? row.assignedTotal ?? 0);\n    const assignedWeightTotal = Number(row.assigned_weight_total ?? row.assignedWeightTotal ?? 0);\n\n    return {\n      id: row.id ?? null,\n      username,\n      display_name: String(row.display_name ?? row.displayName ?? username).trim() || username,\n      gitlab_user_id: Number.isFinite(gitlabUserId) ? gitlabUserId : 0,\n      queue_order: Number.isFinite(queueOrder) ? queueOrder : Number.MAX_SAFE_INTEGER,\n      assigned_total: Number.isFinite(assignedTotal) ? assignedTotal : 0,\n      assigned_weight_total: Number.isFinite(assignedWeightTotal) ? assignedWeightTotal : 0,\n      last_assigned_at: row.last_assigned_at ?? row.lastAssignedAt ?? null,\n    };\n  })\n  .filter((row) => row.username);\n\nreturn [\n  {\n    json: {\n      reviewer_load: reviewerLoad,\n      review_user_load: reviewerLoad,\n      load: reviewerLoad,\n    },\n  },\n];"
+      },
+      "id": "d7048136-5087-4068-86a1-2119d50f5842",
+      "name": "Собрать нагрузку ревьюеров",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "2nKuiMiRBwcQdxlp",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "id": "dff3a35d-75ed-431b-83d4-9158d57b4371",
+      "name": "Получить пользователей ревью из таблицы",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3840,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst normalizeRuleKeys = (value) => {\n  if (Array.isArray(value)) {\n    return value.map((item) => String(item ?? '').trim()).filter(Boolean);\n  }\n\n  if (typeof value === 'string') {\n    return value\n      .split(/[\\s,;\\n\\r]+/)\n      .map((item) => item.trim())\n      .filter(Boolean);\n  }\n\n  return [];\n};\n\nconst users = items\n  .map((item) => {\n    const row = item.json ?? {};\n    const username = String(row.username ?? '').trim();\n    const gitlabUserId = Number(row.gitlab_user_id ?? row.gitlabId ?? row.gitlab_user ?? 0);\n\n    return {\n      id: row.id ?? null,\n      username,\n      display_name: String(row.display_name ?? row.displayName ?? username).trim() || username,\n      gitlab_user_id: Number.isFinite(gitlabUserId) ? gitlabUserId : 0,\n      rule_keys: normalizeRuleKeys(row.rule_keys ?? row.ruleKeys),\n      is_general_pool: Boolean(row.is_general_pool ?? row.general),\n      is_external: Boolean(row.is_external ?? row.external),\n    };\n  })\n  .filter((user) => user.username);\n\nreturn [\n  {\n    json: {\n      review_users: users,\n      users,\n    },\n  },\n];"
+      },
+      "id": "616487f5-cbef-4edc-ae5a-a247ea229839",
+      "name": "Собрать пользователей ревью",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4064,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "k5sd4csh8jganp0u",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "id": "c371615d-d4e5-411b-bc71-97d1ae16bd66",
+      "name": "Получить правила назначения",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3840,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst normalizeGlobs = (value) => {\n  if (Array.isArray(value)) {\n    return value.map((item) => String(item ?? '').trim()).filter(Boolean);\n  }\n\n  if (typeof value === 'string') {\n    return value\n      .split(/\\r?\\n/)\n      .map((item) => item.trim())\n      .filter(Boolean);\n  }\n\n  return [];\n};\n\nconst rules = items\n  .map((item, index) => {\n    const row = item.json ?? {};\n    const profileReviewersCount = Number(\n      row.profile_reviewers_count\n      ?? row.profileReviewersCount\n      ?? row.required_reviewers\n      ?? row.requiredReviewers\n      ?? 0,\n    );\n\n    return {\n      id: row.id ?? null,\n      rule_key: String(row.rule_key ?? row.ruleKey ?? '').trim(),\n      project_key: String(row.project_key ?? row.projectKey ?? 'all').trim() || 'all',\n      priority: Number(row.priority ?? index + 1),\n      profile_reviewers_count: Number.isFinite(profileReviewersCount) ? profileReviewersCount : 0,\n      required_reviewers: Number.isFinite(profileReviewersCount) ? profileReviewersCount : 0,\n      path_globs_text: typeof row.path_globs_text === 'string' ? row.path_globs_text : normalizeGlobs(row.globs).join('\\n'),\n      path_globs: normalizeGlobs(row.path_globs_text ?? row.globs),\n    };\n  })\n  .filter((rule) => rule.rule_key);\n\nreturn [\n  {\n    json: {\n      review_assignment_rules: rules,\n      assignment_rules: rules,\n      rules,\n    },\n  },\n];"
+      },
+      "id": "e37948b4-14e8-44ab-be6c-779e217a27c1",
+      "name": "Собрать правила назначения",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "DNRFSPJuDMPH3mcL",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "id": "e96fa562-cfea-41e8-8d35-f909a66b235b",
+      "name": "Получить настройки проектов",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3840,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const toText = (value) => String(value ?? '').trim();\nconst toLower = (value) => toText(value).toLowerCase();\nconst toNumber = (value) => {\n  const numeric = Number(value);\n  return Number.isFinite(numeric) ? numeric : null;\n};\n\nconst projectSettings = $input.all()\n  .map((item) => item.json ?? {})\n  .map((row) => ({\n    gitlab_project_id: toNumber(row.gitlab_project_id),\n    project_name: toLower(row.project_name),\n    min_reviewers: Math.max(0, Number(row.min_reviewers ?? 0)),\n    max_reviewers: Math.max(0, Number(row.max_reviewers ?? 0)),\n  }))\n  .filter((row) => row.project_name);\n\nreturn [{\n  json: {\n    project_settings: projectSettings,\n  },\n}];"
+      },
+      "id": "9194a904-f426-46ee-9f86-eded72fdace3",
+      "name": "Собрать настройки проектов",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4064,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "d6d63b07-85df-4bcf-8705-c4078c90f69d",
+      "name": "Объединить с отпускниками",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        4320,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "ab22d1be-090a-4c44-b2ec-32bff3ac49e4",
+      "name": "Объединить с нагрузкой",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        4528,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "4503ada5-bb0b-4e94-bc49-48fcc4b9b657",
+      "name": "Объединить с пользователями",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        4720,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "0a9cb16b-30be-4cb8-9d78-7407b25e78dc",
+      "name": "Объединить с правилами",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        4928,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "cdca6da9-7e2a-46ee-b4ae-274d3181fe1d",
+      "name": "Объединить с проектами",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        5104,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const toText = (value) => String(value ?? '').trim();\nconst toLower = (value) => toText(value).toLowerCase();\nconst toNumber = (value) => {\n  const numeric = Number(value);\n  return Number.isFinite(numeric) ? numeric : 0;\n};\n\nconst mergeRequest = $json.merge_request ?? {};\nconst reviewUsers = Array.isArray($json.review_users) ? $json.review_users : [];\nconst assignmentRules = Array.isArray($json.assignment_rules) ? $json.assignment_rules : [];\nconst projectSettings = Array.isArray($json.project_settings) ? $json.project_settings : [];\nconst reviewUserLoad = Array.isArray($json.review_user_load)\n  ? $json.review_user_load\n  : Array.isArray($json.reviewer_load)\n    ? $json.reviewer_load\n    : [];\nconst vacationUsernames = Array.isArray($json.vacation_usernames) ? $json.vacation_usernames : [];\n\nconst reviewUserLoadMap = {};\nfor (const row of reviewUserLoad) {\n  if (!row || typeof row !== 'object') continue;\n\n  const usernameKey = toText(row.username);\n  if (usernameKey) {\n    reviewUserLoadMap[usernameKey] = row;\n  }\n}\n\nconst currentProjectId = toNumber(mergeRequest.project_id);\nconst projectRow = projectSettings.find((item) => Number(item.gitlab_project_id) === currentProjectId) || null;\nconst defaultProject = projectSettings.find((item) => item.project_name === 'all') || null;\nconst activeProject = projectRow || defaultProject;\n\nif (!activeProject) {\n  throw new Error([\n    'Не найдены настройки проекта для автоназначения ревьюеров.',\n    `MR: ${mergeRequest.web_url || 'EMPTY'}.`,\n    `project_id: ${mergeRequest.project_id || 'EMPTY'}.`,\n  ].join('\\n'));\n}\n\nconst usersWithLoad = reviewUsers.map((user) => {\n  const load = reviewUserLoadMap[user.username] || {};\n\n  return {\n    ...user,\n    queue_order: toNumber(load.queue_order),\n    assigned_total: toNumber(load.assigned_total),\n    assigned_weight_total: toNumber(load.assigned_weight_total),\n    last_assigned_at: load.last_assigned_at || null,\n  };\n});\n\nreturn {\n  json: {\n    ...$json,\n    review_user_load_map: reviewUserLoadMap,\n    assignment_state: {\n      merge_request: mergeRequest,\n      users: usersWithLoad,\n      assignment_rules: assignmentRules,\n      active_project: activeProject,\n      vacation_usernames: vacationUsernames.map((value) => toLower(value)),\n      excluded_usernames: [],\n      matched_rules: [],\n      selected_users: [],\n      profile_required_total: 0,\n      target_count: 0,\n      remaining_count: 0,\n    },\n  },\n};"
+      },
+      "id": "79c3da9f-7a18-401f-97f4-ec0bf15d184e",
+      "name": "Подготовить данные для назначения",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5408,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const state = $json.assignment_state ?? {};\nconst mergeRequest = state.merge_request ?? {};\nconst excluded = new Set((state.excluded_usernames || []).map((value) => String(value).toLowerCase()));\n\nfor (const username of state.vacation_usernames || []) {\n  if (username) {\n    excluded.add(String(username).toLowerCase());\n  }\n}\n\nif (mergeRequest.author_name) {\n  excluded.add(String(mergeRequest.author_name).toLowerCase());\n}\n\nstate.excluded_usernames = [...excluded];\n\nreturn {\n  json: {\n    ...$json,\n    assignment_state: state,\n  },\n};"
+      },
+      "id": "7198f22a-7995-4d03-ae95-36b4c8509eca",
+      "name": "Исключить автора и отпускников",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5648,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const state = $json.assignment_state ?? {};\nconst mergeRequest = state.merge_request ?? {};\nconst changedPaths = Array.isArray(mergeRequest.changedPathList) ? mergeRequest.changedPathList : [];\nconst activeProject = state.active_project ?? {};\nconst projectKey = String(activeProject.project_name || 'all').toLowerCase();\n\nconst normalize = (value) => String(value || '')\n  .replace(/\\\\/g, '/')\n  .replace(/^\\.\\//, '')\n  .replace(/^\\/+/, '');\n\nconst globToRegex = (glob) => {\n  const pattern = normalize(glob);\n  let regex = '^';\n\n  for (let index = 0; index < pattern.length; index += 1) {\n    const current = pattern[index];\n    const next = pattern[index + 1];\n\n    if (current === '*') {\n      if (next === '*') {\n        regex += '.*';\n        index += 1;\n      } else {\n        regex += '[^/]*';\n      }\n      continue;\n    }\n\n    if (current === '?') {\n      regex += '.';\n      continue;\n    }\n\n    if ('\\\\^$+?.()|{}[]'.includes(current)) {\n      regex += '\\\\' + current;\n      continue;\n    }\n\n    regex += current;\n  }\n\n  regex += '$';\n  return new RegExp(regex);\n};\n\nconst matchedRules = (state.assignment_rules || [])\n  .filter((rule) => {\n    const ruleProject = String(rule.project_key || 'all').toLowerCase();\n    return ruleProject === 'all' || ruleProject === projectKey;\n  })\n  .filter((rule) => {\n    const globs = Array.isArray(rule.path_globs) ? rule.path_globs : [];\n    if (!globs.length || !changedPaths.length) {\n      return false;\n    }\n\n    return globs.some((glob) => {\n      let regex;\n      try {\n        regex = globToRegex(glob);\n      } catch {\n        return false;\n      }\n\n      return changedPaths.some((pathValue) => regex.test(normalize(pathValue)));\n    });\n  });\n\nstate.matched_rules = matchedRules;\n\nreturn {\n  json: {\n    ...$json,\n    assignment_state: state,\n  },\n};"
+      },
+      "id": "6e287bd1-ae58-4dad-af89-f9d4c9fa67ee",
+      "name": "Найти правила по файлам",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5888,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const state = $json.assignment_state ?? {};\n\nstate.matched_rules = [...(state.matched_rules || [])].sort((left, right) => {\n  const priorityDiff = Number(left.priority || 0) - Number(right.priority || 0);\n  if (priorityDiff !== 0) {\n    return priorityDiff;\n  }\n\n  return String(left.rule_key || '').localeCompare(String(right.rule_key || ''));\n});\n\nreturn {\n  json: {\n    ...$json,\n    assignment_state: state,\n  },\n};"
+      },
+      "id": "dc79350d-1ff8-41c7-9e5e-9cbfea5db278",
+      "name": "Отсортировать правила по приоритету",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6128,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const state = $json.assignment_state ?? {};\n\nstate.profile_required_total = (state.matched_rules || []).reduce((total, rule) => {\n  return total + Math.max(0, Number(rule.required_reviewers || 0));\n}, 0);\n\nreturn {\n  json: {\n    ...$json,\n    assignment_state: state,\n  },\n};"
+      },
+      "id": "bc1e4dd8-736a-4d6e-bf03-cc084ba58516",
+      "name": "Посчитать сколько нужно профильных",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6368,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const state = $json.assignment_state ?? {};\nconst project = state.active_project ?? {};\n\nconst minReviewers = Math.max(0, Number(project.min_reviewers || 0));\nconst maxReviewersRaw = Math.max(0, Number(project.max_reviewers || 0));\nconst maxReviewers = maxReviewersRaw > 0 ? maxReviewersRaw : minReviewers;\nconst unclamped = Number(state.profile_required_total || 0);\nconst targetCount = Math.min(maxReviewers, Math.max(minReviewers, unclamped));\n\nstate.target_count = targetCount;\nstate.remaining_count = targetCount;\n\nreturn {\n  json: {\n    ...$json,\n    assignment_state: state,\n  },\n};"
+      },
+      "id": "2595f4c1-72d5-4734-89b4-42b6eeb40c9e",
+      "name": "Применить лимиты проекта",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6608,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const state = $json.assignment_state ?? {};\n\nconst compareCandidates = (left, right) => {\n  const weightDiff = Number(left.assigned_weight_total || 0) - Number(right.assigned_weight_total || 0);\n  if (weightDiff !== 0) {\n    return weightDiff;\n  }\n\n  const totalDiff = Number(left.assigned_total || 0) - Number(right.assigned_total || 0);\n  if (totalDiff !== 0) {\n    return totalDiff;\n  }\n\n  const queueDiff = Number(left.queue_order || 0) - Number(right.queue_order || 0);\n  if (queueDiff !== 0) {\n    return queueDiff;\n  }\n\n  const leftLast = left.last_assigned_at ? new Date(left.last_assigned_at).getTime() : 0;\n  const rightLast = right.last_assigned_at ? new Date(right.last_assigned_at).getTime() : 0;\n  if (leftLast !== rightLast) {\n    return leftLast - rightLast;\n  }\n\n  return String(left.username || '').localeCompare(String(right.username || ''));\n};\n\nconst excluded = new Set((state.excluded_usernames || []).map((value) => String(value).toLowerCase()));\nconst selected = Array.isArray(state.selected_users) ? [...state.selected_users] : [];\nconst selectedUsernames = new Set(selected.map((user) => String(user.username).toLowerCase()));\nconst targetCount = Math.max(0, Number(state.target_count || 0));\n\nfor (const rule of state.matched_rules || []) {\n  const remainingAllowed = targetCount - selected.length;\n  if (remainingAllowed <= 0) {\n    break;\n  }\n\n  const required = Math.max(0, Number(rule.required_reviewers || 0));\n  if (required <= 0) {\n    continue;\n  }\n\n  const candidates = (state.users || [])\n    .filter((user) => Array.isArray(user.rule_keys) && user.rule_keys.includes(rule.rule_key))\n    .filter((user) => !excluded.has(String(user.username).toLowerCase()))\n    .filter((user) => !selectedUsernames.has(String(user.username).toLowerCase()))\n    .sort(compareCandidates);\n\n  const toPick = Math.min(required, remainingAllowed, candidates.length);\n\n  for (let index = 0; index < toPick; index += 1) {\n    const user = candidates[index];\n    selected.push(user);\n    selectedUsernames.add(String(user.username).toLowerCase());\n  }\n}\n\nstate.selected_users = selected;\n\nreturn {\n  json: {\n    ...$json,\n    assignment_state: state,\n  },\n};"
+      },
+      "id": "f2b6b96a-37c1-44d4-b644-3595ea9a52ef",
+      "name": "Выбрать профильных ревьюеров",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7568,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const asArray = (value) => Array.isArray(value) ? value : [];\nconst toNumber = (value, fallback = 0) => {\n  if (value === null || value === undefined || value === '') return fallback;\n  const parsed = Number(value);\n  return Number.isFinite(parsed) ? parsed : fallback;\n};\nconst normalizeReviewer = (raw) => {\n  if (!raw || typeof raw !== 'object') return null;\n  const gitlabUserId = toNumber(raw.gitlab_user_id ?? raw.gitlabUserId ?? raw.id, null);\n  const username = raw.username ? String(raw.username) : '';\n  const name = raw.name ?? raw.display_name ?? raw.displayName ?? username;\n  if (!gitlabUserId && !username) return null;\n  return { id: gitlabUserId, gitlab_user_id: gitlabUserId, username, name, display_name: name, is_external: Boolean(raw.is_external) };\n};\nconst uniqReviewers = (reviewers) => {\n  const seen = new Set();\n  const result = [];\n  for (const reviewer of reviewers.map(normalizeReviewer).filter(Boolean)) {\n    const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n    if (seen.has(key)) continue;\n    seen.add(key);\n    result.push(reviewer);\n  }\n  return result;\n};\nconst assignmentState = $json.assignment_state ?? {};\nconst currentReviewers = uniqReviewers(asArray($json.current_reviewers).length ? $json.current_reviewers : asArray($json.merge_request?.reviewers));\nconst currentKeys = new Set(currentReviewers.map((reviewer) => reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`));\nconst profileReviewersSource = asArray(assignmentState.selected_users).length\n  ? assignmentState.selected_users\n  : asArray($json.selected_profile_reviewers).length\n    ? $json.selected_profile_reviewers\n    : asArray($json.profile_reviewers).length\n      ? $json.profile_reviewers\n      : asArray($json.selected_reviewers_profile);\nconst profileReviewers = uniqReviewers(profileReviewersSource).filter((reviewer) => {\n  const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n  return !currentKeys.has(key);\n});\nconst requiredReviewersTotal = toNumber(\n  $json.required_reviewers_total,\n  toNumber(assignmentState.target_count, currentReviewers.length + profileReviewers.length),\n);\nconst remainingReviewersNeeded = Math.max(requiredReviewersTotal - currentReviewers.length - profileReviewers.length, 0);\nreturn { json: { ...$json, current_reviewers: currentReviewers, current_reviewers_count: currentReviewers.length, selected_profile_reviewers: profileReviewers, remaining_reviewers_needed: remainingReviewersNeeded } };"
+      },
+      "id": "27c68602-8bd9-43d0-a9a1-405625b826fe",
+      "name": "Понять сколько еще нужно",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7808,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const asArray = (value) => Array.isArray(value) ? value : [];\nconst toNumber = (value, fallback = 0) => {\n  if (value === null || value === undefined || value === '') return fallback;\n  const parsed = Number(value);\n  return Number.isFinite(parsed) ? parsed : fallback;\n};\nconst toBoolean = (value) => value === true || value === 'true' || value === 1 || value === '1';\nconst normalizeReviewer = (raw) => {\n  if (!raw || typeof raw !== 'object') return null;\n  const gitlabUserId = toNumber(raw.gitlab_user_id ?? raw.gitlabUserId ?? raw.id, null);\n  const username = raw.username ? String(raw.username) : '';\n  const name = raw.name ?? raw.display_name ?? raw.displayName ?? username;\n  if (!gitlabUserId && !username) return null;\n  return {\n    id: gitlabUserId,\n    gitlab_user_id: gitlabUserId,\n    username,\n    name,\n    display_name: name,\n    is_external: toBoolean(raw.is_external),\n    is_general_pool: toBoolean(raw.is_general_pool),\n    assigned_total: toNumber(raw.assigned_total, 0),\n    assigned_weight_total: toNumber(raw.assigned_weight_total, 0),\n    queue_order: toNumber(raw.queue_order, Number.MAX_SAFE_INTEGER),\n    last_assigned_at: raw.last_assigned_at || null,\n  };\n};\nconst uniqReviewers = (reviewers) => {\n  const seen = new Set();\n  const result = [];\n  for (const reviewer of reviewers.map(normalizeReviewer).filter(Boolean)) {\n    const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n    if (seen.has(key)) continue;\n    seen.add(key);\n    result.push(reviewer);\n  }\n  return result;\n};\nconst findArray = (predicate) => {\n  for (const value of Object.values($json)) {\n    if (Array.isArray(value) && predicate(value)) {\n      return value;\n    }\n  }\n  return [];\n};\nconst readVacationUsernames = () => {\n  const values = [...asArray($json.vacation_usernames), ...asArray($json.vacations), ...asArray($json.out_of_office_usernames), ...asArray($json.holiday_usernames)];\n  return new Set(values.map((item) => typeof item === 'string' ? item : item && typeof item === 'object' ? (item.username || item.gitlab_username || '') : '').filter(Boolean));\n};\nconst currentReviewers = uniqReviewers(asArray($json.current_reviewers).length ? $json.current_reviewers : asArray($json.merge_request?.reviewers));\nconst profileReviewers = uniqReviewers(asArray($json.selected_profile_reviewers));\nconst excludedReviewerKeys = new Set([...currentReviewers, ...profileReviewers].map((reviewer) => reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`));\nconst authorUsername = String($json.merge_request?.author?.username || $json.author_name || '');\nconst vacationUsernames = readVacationUsernames();\nconst remainingReviewersNeeded = Math.max(toNumber($json.remaining_reviewers_needed, 0), 0);\nif (remainingReviewersNeeded === 0) {\n  return { json: { ...$json, selected_general_reviewers: [], selected_external_reviewers: [], remaining_reviewers_needed: 0 } };\n}\nconst reviewUsers = asArray($json.review_users).length ? $json.review_users : asArray($json.reviewUsers).length ? $json.reviewUsers : findArray((items) => items.some((item) => item && typeof item === 'object' && ('is_general_pool' in item || 'rule_keys' in item)));\nconst reviewerLoad = asArray($json.review_user_load).length ? $json.review_user_load : asArray($json.reviewer_load).length ? $json.reviewer_load : asArray($json.reviewerLoad).length ? $json.reviewerLoad : findArray((items) => items.some((item) => item && typeof item === 'object' && ('queue_order' in item || 'assigned_total' in item || 'assigned_weight_total' in item)));\nconst loadByKey = new Map();\nfor (const row of reviewerLoad) {\n  if (!row || typeof row !== 'object') continue;\n  const idKey = toNumber(row.gitlab_user_id ?? row.id, null);\n  const usernameKey = row.username ? String(row.username) : '';\n  if (idKey !== null) loadByKey.set(`id:${idKey}`, row);\n  if (usernameKey) loadByKey.set(`username:${usernameKey}`, row);\n}\nconst generalPoolCandidates = reviewUsers.filter((user) => user && typeof user === 'object' && toBoolean(user.is_general_pool)).map((user) => {\n  const reviewer = normalizeReviewer(user);\n  if (!reviewer) return null;\n  const loadRow = loadByKey.get(`id:${reviewer.gitlab_user_id}`) || loadByKey.get(`username:${reviewer.username}`) || {};\n  return normalizeReviewer({ ...user, ...loadRow, id: reviewer.gitlab_user_id, gitlab_user_id: reviewer.gitlab_user_id, username: reviewer.username, name: reviewer.name, display_name: reviewer.display_name, is_external: reviewer.is_external, is_general_pool: true });\n}).filter(Boolean).filter((reviewer) => {\n  const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n  return !excludedReviewerKeys.has(key) && reviewer.username !== authorUsername && !vacationUsernames.has(reviewer.username);\n}).sort((left, right) => {\n  if (left.assigned_weight_total !== right.assigned_weight_total) return left.assigned_weight_total - right.assigned_weight_total;\n  if (left.assigned_total !== right.assigned_total) return left.assigned_total - right.assigned_total;\n  if (left.queue_order !== right.queue_order) return left.queue_order - right.queue_order;\n  const leftAssignedAt = left.last_assigned_at ? new Date(left.last_assigned_at).getTime() : 0;\n  const rightAssignedAt = right.last_assigned_at ? new Date(right.last_assigned_at).getTime() : 0;\n  if (leftAssignedAt !== rightAssignedAt) return leftAssignedAt - rightAssignedAt;\n  return left.username.localeCompare(right.username);\n});\nconst selectedGeneralReviewers = generalPoolCandidates.slice(0, remainingReviewersNeeded);\nconst selectedExternalReviewers = selectedGeneralReviewers.filter((reviewer) => reviewer.is_external);\nreturn { json: { ...$json, selected_general_reviewers: selectedGeneralReviewers, selected_external_reviewers: selectedExternalReviewers, remaining_reviewers_needed: Math.max(remainingReviewersNeeded - selectedGeneralReviewers.length, 0) } };"
+      },
+      "id": "31d0403d-550c-4441-a263-2147c80e1ebd",
+      "name": "Выбрать ревьюеров из общего пула",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8080,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const asArray = (value) => Array.isArray(value) ? value : [];\nconst toNumber = (value, fallback = 0) => {\n  if (value === null || value === undefined || value === '') return fallback;\n  const parsed = Number(value);\n  return Number.isFinite(parsed) ? parsed : fallback;\n};\nconst normalizeReviewer = (raw) => {\n  if (!raw || typeof raw !== 'object') return null;\n  const gitlabUserId = toNumber(raw.gitlab_user_id ?? raw.gitlabUserId ?? raw.id, null);\n  const username = raw.username ? String(raw.username) : '';\n  const name = raw.name ?? raw.display_name ?? raw.displayName ?? username;\n  if (!gitlabUserId && !username) return null;\n  return { id: gitlabUserId, gitlab_user_id: gitlabUserId, username, name, display_name: name, is_external: Boolean(raw.is_external) };\n};\nconst uniqReviewers = (reviewers) => {\n  const seen = new Set();\n  const result = [];\n  for (const reviewer of reviewers.map(normalizeReviewer).filter(Boolean)) {\n    const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n    if (seen.has(key)) continue;\n    seen.add(key);\n    result.push(reviewer);\n  }\n  return result;\n};\nconst currentReviewers = uniqReviewers(asArray($json.current_reviewers).length ? $json.current_reviewers : asArray($json.merge_request?.reviewers));\nconst profileReviewers = uniqReviewers(asArray($json.selected_profile_reviewers));\nconst generalReviewers = uniqReviewers(asArray($json.selected_general_reviewers));\nconst finalReviewers = uniqReviewers([...currentReviewers, ...profileReviewers, ...generalReviewers]);\nconst requiredReviewersTotal = Math.max(toNumber($json.required_reviewers_total, finalReviewers.length), 0);\nif (finalReviewers.length < requiredReviewersTotal) {\n  throw new Error(['Не удалось набрать нужное количество ревьюеров.', `MR: ${$json.merge_request?.web_url || '—'}.`, `Нужно: ${requiredReviewersTotal}.`, `Набрали: ${finalReviewers.length}.`].join('\\n'));\n}\nreturn { json: { ...$json, final_reviewers_count: finalReviewers.length } };"
+      },
+      "id": "977d9d6f-f091-420c-be8c-489e0fd3b415",
+      "name": "Проверить что ревьюеров хватило",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8320,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const asArray = (value) => Array.isArray(value) ? value : [];\nconst toNumber = (value, fallback = null) => {\n  if (value === null || value === undefined || value === '') return fallback;\n  const parsed = Number(value);\n  return Number.isFinite(parsed) ? parsed : fallback;\n};\nconst normalizeReviewer = (raw) => {\n  if (!raw || typeof raw !== 'object') return null;\n  const gitlabUserId = toNumber(raw.gitlab_user_id ?? raw.gitlabUserId ?? raw.id, null);\n  const username = raw.username ? String(raw.username) : '';\n  const name = raw.name ?? raw.display_name ?? raw.displayName ?? username;\n  if (!gitlabUserId && !username) return null;\n  return { id: gitlabUserId, gitlab_user_id: gitlabUserId, username, name, display_name: name, is_external: Boolean(raw.is_external) };\n};\nconst uniqReviewers = (reviewers) => {\n  const seen = new Set();\n  const result = [];\n  for (const reviewer of reviewers.map(normalizeReviewer).filter(Boolean)) {\n    const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n    if (seen.has(key)) continue;\n    seen.add(key);\n    result.push(reviewer);\n  }\n  return result;\n};\nconst currentReviewers = uniqReviewers(asArray($json.current_reviewers).length ? $json.current_reviewers : asArray($json.merge_request?.reviewers));\nconst profileReviewers = uniqReviewers(asArray($json.selected_profile_reviewers));\nconst generalReviewers = uniqReviewers(asArray($json.selected_general_reviewers));\nconst existingReviewerKeys = new Set(currentReviewers.map((reviewer) => reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`));\nconst newlySelectedReviewers = uniqReviewers([...profileReviewers, ...generalReviewers]).filter((reviewer) => {\n  const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n  return !existingReviewerKeys.has(key);\n});\nconst selectedReviewers = uniqReviewers([...currentReviewers, ...newlySelectedReviewers]);\nconst selectedExternalReviewers = newlySelectedReviewers.filter((reviewer) => reviewer.is_external);\nreturn { json: { ...$json, selected_reviewers: selectedReviewers, final_reviewers: selectedReviewers, selected_new_reviewers: newlySelectedReviewers, reviewer_ids: selectedReviewers.map((reviewer) => reviewer.gitlab_user_id).filter(Boolean), selected_external_reviewers: selectedExternalReviewers, current_reviewers: currentReviewers, current_reviewers_count: currentReviewers.length, newly_selected_reviewers_count: newlySelectedReviewers.length } };"
+      },
+      "id": "84101465-7be9-4fdb-a11c-f8a4d6b9fe92",
+      "name": "Собрать итог назначения",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8560,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://gitlab.dev.ivi.ru/api/v4/projects/{{ $json.merge_request.project_id }}/merge_requests/{{ $json.merge_request.iid }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gitlabApi",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "reviewer_ids",
+              "value": "={{ $json.reviewer_ids }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "baab3dcd-47a0-4fe8-9a34-5a46f3073800",
+      "name": "Обновить MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8864,
+        48
+      ],
+      "credentials": {
+        "gitlabApi": {
+          "id": "IuRXYZmAwVzgzIGV",
+          "name": "GitLab web group"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channel": {
+          "__rl": true,
+          "value": "web-reviews",
+          "mode": "По имени"
+        },
+        "text": "={{ $json.message }}"
+      },
+      "id": "f25e624d-4c23-4b21-bcda-021d9fda17ee",
+      "name": "Отправить сообщение в чат о ревью",
+      "type": "@ivi/nodes-ivi.bb8",
+      "typeVersion": 1,
+      "position": [
+        9344,
+        -144
+      ],
+      "credentials": {
+        "PachcaApi": {
+          "id": "JgP7aNmyRiRU5DgV",
+          "name": "WebBotReview"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "update",
+        "issueKey": "={{ $('Подготовить сообщение о ревью').itemMatching($itemIndex).json.jira_key }}",
+        "updateFields": {
+          "customFieldsUi": {
+            "customFieldsValues": [
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "customfield_22207",
+                  "mode": "id"
+                },
+                "fieldValue": "={{ $json.body.thread_message_id }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "ad1f5af1-7464-4fa5-be18-5cf9651b215e",
+      "name": "Записать id треда в Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        9600,
+        -144
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const getPreparedJson = () => {\n  try {\n    return $('Подготовить сообщение о ревью').itemMatching($itemIndex).json || {};\n  } catch {\n    return {};\n  }\n};\n\nconst prepared = getPreparedJson();\nconst rawExternalReviewers = Array.isArray(prepared.selected_external_reviewers) && prepared.selected_external_reviewers.length\n  ? prepared.selected_external_reviewers\n  : Array.isArray(prepared.external_reviewers)\n    ? prepared.external_reviewers\n    : [];\n\nconst externalReviewersForPing = rawExternalReviewers\n  .filter(Boolean)\n  .map((reviewer) => {\n    if (typeof reviewer === 'string') {\n      return reviewer.replace(/^@/, '').trim();\n    }\n\n    const username = reviewer.username || reviewer.userName || reviewer.login || reviewer.name || reviewer.display_name || '';\n    return String(username).replace(/^@/, '').trim();\n  })\n  .filter(Boolean)\n  .filter((value, index, list) => list.indexOf(value) === index);\n\nif (!externalReviewersForPing.length) {\n  return [];\n}\n\nreturn [{\n  json: {\n    externalReviewersForPing,\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9600,
+        -528
+      ],
+      "id": "9a67bc0f-42ba-4ce1-b9ce-b9e99138e07e",
+      "name": "Проверить внешних ревьюеров"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channel": {
+          "__rl": true,
+          "value": "web-reviews",
+          "mode": "name"
+        },
+        "threadMessageId": "={{ $('Отправить сообщение в чат о ревью').itemMatching($itemIndex).json.body.thread_message_id }}",
+        "text": "={{ 'FYI ' + $json.externalReviewersForPing.map((name) => '@' + name).join(' ') }}"
+      },
+      "id": "ef5e8773-e914-464e-b73e-92c6102754db",
+      "name": "Пингануть внешних ревьюеров",
+      "type": "@ivi/nodes-ivi.bb8",
+      "typeVersion": 1,
+      "position": [
+        9840,
+        -528
+      ],
+      "credentials": {
+        "PachcaApi": {
+          "id": "JgP7aNmyRiRU5DgV",
+          "name": "WebBotReview"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const getNodeJson = (nodeName) => {\n  try {\n    return $(nodeName).itemMatching($itemIndex).json || {};\n  } catch {\n    return {};\n  }\n};\n\nconst asArray = (value) => Array.isArray(value) ? value : [];\nconst toNumber = (value, fallback = 0) => {\n  if (value === null || value === undefined || value === '') return fallback;\n  const parsed = Number(value);\n  return Number.isFinite(parsed) ? parsed : fallback;\n};\nconst normalizeReviewer = (raw) => {\n  if (!raw || typeof raw !== 'object') return null;\n  const gitlabUserId = toNumber(raw.gitlab_user_id ?? raw.gitlabUserId ?? raw.id, null);\n  const username = raw.username ? String(raw.username) : '';\n  if (!gitlabUserId && !username) return null;\n  return { gitlab_user_id: gitlabUserId, username };\n};\nconst uniqReviewers = (reviewers) => {\n  const seen = new Set();\n  const result = [];\n  for (const reviewer of reviewers.map(normalizeReviewer).filter(Boolean)) {\n    const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n    if (seen.has(key)) continue;\n    seen.add(key);\n    result.push(reviewer);\n  }\n  return result;\n};\nconst assignmentData = getNodeJson('Собрать итог назначения');\nconst loadData = getNodeJson('Собрать нагрузку ревьюеров');\nconst reviewersToUpdate = uniqReviewers(\n  asArray(assignmentData.selected_new_reviewers).length\n    ? assignmentData.selected_new_reviewers\n    : asArray(assignmentData.newly_selected_reviewers).length\n      ? assignmentData.newly_selected_reviewers\n      : asArray(assignmentData.selected_reviewers)\n);\nif (!reviewersToUpdate.length) {\n  return [];\n}\nconst reviewerLoad = asArray(loadData.review_user_load).length\n  ? loadData.review_user_load\n  : asArray(loadData.reviewer_load);\nconst loadByKey = new Map();\nfor (const row of reviewerLoad) {\n  if (!row || typeof row !== 'object') continue;\n  const idKey = toNumber(row.gitlab_user_id ?? row.id, null);\n  const usernameKey = row.username ? String(row.username) : '';\n  if (idKey !== null) loadByKey.set(`id:${idKey}`, row);\n  if (usernameKey) loadByKey.set(`username:${usernameKey}`, row);\n}\nconst weightDelta = Math.max(toNumber(assignmentData.complexity_points ?? assignmentData.merge_request?.complexity_points, 1), 1);\nreturn reviewersToUpdate.map((reviewer) => {\n  const loadRow = loadByKey.get(`id:${reviewer.gitlab_user_id}`) || loadByKey.get(`username:${reviewer.username}`);\n  if (!loadRow || loadRow.id === undefined || loadRow.id === null) return null;\n  return {\n    json: {\n      id: loadRow.id,\n      username: loadRow.username || reviewer.username,\n      gitlab_user_id: toNumber(loadRow.gitlab_user_id ?? reviewer.gitlab_user_id, null),\n      queue_order: toNumber(loadRow.queue_order, 0),\n      assigned_total: toNumber(loadRow.assigned_total, 0) + 1,\n      assigned_weight_total: toNumber(loadRow.assigned_weight_total, 0) + weightDelta,\n      last_assigned_at: new Date().toISOString(),\n    },\n  };\n}).filter(Boolean);"
+      },
+      "id": "9b9e8ecd-ad44-4575-9071-7fe91ea5019e",
+      "name": "Подготовить обновление нагрузки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9104,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "hMlWhUw5ny8xNEf6",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "username",
+              "keyValue": "={{ $json.username }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "d2443a34-6e50-4d6d-9dbe-a7eda5d2b593",
+      "name": "Обновить нагрузку ревьюеров",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        9344,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://confluence.ivi.ru/rest/api/content/581419102?expand=body.storage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {}
+      },
+      "id": "b677d526-1e14-4127-a9d0-255f94b726f9",
+      "name": "Загрузить новый конфиг из Confluence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -2592,
+        960
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "xGi5uSKmShOcPbM4",
+          "name": "Confluence Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first()?.json?.body?.storage?.value || '';\n\nconst decodeHtml = (value) => String(value || '')\n  .replace(/&quot;/g, '\"')\n  .replace(/&amp;/g, '&')\n  .replace(/&#39;/g, \"'\")\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>');\n\nlet text = decodeHtml(raw);\n\nconst cdataMatch = text.match(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/);\nif (cdataMatch) {\n  text = cdataMatch[1];\n}\n\ntext = text\n  .replace(/<br\\s*\\/?>/gi, '\\n')\n  .replace(/<\\/p>/gi, '\\n')\n  .replace(/<[^>]+>/g, '')\n  .trim();\n\nconst start = text.indexOf('{');\nconst end = text.lastIndexOf('}');\n\nif (start === -1 || end === -1) {\n  throw new Error('Не удалось найти JSON в новом конфиге Confluence.');\n}\n\nconst configText = text.slice(start, end + 1);\nconst config = JSON.parse(configText);\n\nreturn [{\n  json: {\n    config,\n  },\n}];"
+      },
+      "id": "0cd40459-22a3-4087-9647-15ce032ba882",
+      "name": "Разобрать новый конфиг",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2352,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sourceItem = $('Разобрать новый конфиг').first()?.json ?? {};\nconst config = sourceItem.config ?? sourceItem;\nconst users = config.users ?? {};\n\nreturn Object.entries(users)\n  .map(([username, userConfig]) => {\n    const ruleKeys = Array.isArray(userConfig?.rules)\n      ? userConfig.rules.map((value) => String(value ?? '').trim()).filter(Boolean)\n      : [];\n\n    const gitlabUserId = Number(\n      userConfig?.gitlabId\n      ?? userConfig?.gitlab_user_id\n      ?? userConfig?.gitlabUserId\n      ?? 0,\n    );\n\n    return {\n      json: {\n        username: String(username ?? '').trim(),\n        gitlab_user_id: Number.isFinite(gitlabUserId) ? gitlabUserId : 0,\n        rule_keys: ruleKeys.join('\\n'),\n        is_general_pool: Boolean(userConfig?.general ?? userConfig?.is_general_pool),\n        is_external: Boolean(userConfig?.external ?? userConfig?.is_external),\n      },\n    };\n  })\n  .filter((item) => item.json.username);"
+      },
+      "id": "5aea03fd-6470-4b1a-ab4b-039570051e33",
+      "name": "Подготовить пользователей для таблицы",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1712,
+        752
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "2nKuiMiRBwcQdxlp",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3bbeb36f-af85-404d-83d6-11c93789860e",
+      "name": "Очистить таблицу review_users",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1968,
+        752
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Подготовить пользователей для таблицы').all();"
+      },
+      "id": "e4031de5-15e9-402a-8a5e-92090579af45",
+      "name": "Вернуть пользователей после очистки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1488,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "2nKuiMiRBwcQdxlp",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {
+            "is_general_pool": false,
+            "is_external": false
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "username",
+              "displayName": "username",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "display_name",
+              "displayName": "display_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "gitlab_user_id",
+              "displayName": "gitlab_user_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "rule_keys",
+              "displayName": "rule_keys",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "is_general_pool",
+              "displayName": "is_general_pool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "is_external",
+              "displayName": "is_external",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "4ee4f706-a97e-4c10-bdb3-15896af2ae15",
+      "name": "Записать пользователей в таблицу",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1280,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sourceItem = $('Разобрать новый конфиг').first()?.json ?? {};\nconst config = sourceItem.config ?? sourceItem;\n\nconst rawRules = Array.isArray(config.reviewAssignmentRules)\n  ? config.reviewAssignmentRules\n  : Array.isArray(config.review_assignment_rules)\n    ? config.review_assignment_rules\n    : Array.isArray(config.rules)\n      ? config.rules\n      : [];\n\nconst normalizeGlobs = (value) => {\n  if (Array.isArray(value)) {\n    return value.map((item) => String(item ?? '').trim()).filter(Boolean);\n  }\n\n  if (typeof value === 'string') {\n    return value\n      .split(/\\r?\\n/)\n      .map((item) => item.trim())\n      .filter(Boolean);\n  }\n\n  return [];\n};\n\nreturn rawRules\n  .map((rule, index) => {\n    const profileReviewersCount = Number(\n      rule.profileReviewersCount\n      ?? rule.profile_reviewers_count\n      ?? rule.requiredReviewers\n      ?? rule.required_reviewers\n      ?? 0,\n    );\n\n    return {\n      json: {\n        rule_key: String(rule.ruleKey ?? rule.rule_key ?? rule.key ?? '').trim(),\n        project_key: String(rule.project ?? rule.projectKey ?? rule.project_key ?? 'all').trim() || 'all',\n        priority: Number(rule.priority ?? index + 1),\n        profile_reviewers_count: Number.isFinite(profileReviewersCount) ? profileReviewersCount : 0,\n        path_globs_text: normalizeGlobs(rule.globs ?? rule.path_globs_text).join('\\n'),\n      },\n    };\n  })\n  .filter((item) => item.json.rule_key);"
+      },
+      "id": "c709c4a9-afe5-415c-a4f9-2e1ee2aaecf2",
+      "name": "Подготовить правила для таблицы",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1712,
+        944
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "k5sd4csh8jganp0u",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9ecc6349-f276-4ece-bec7-fdadfdbe20e3",
+      "name": "Очистить таблицу review_assignment_rules",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1968,
+        944
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Подготовить правила для таблицы').all();"
+      },
+      "id": "606384c8-0327-43d8-b967-e3618d9272e9",
+      "name": "Вернуть правила после очистки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1488,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "k5sd4csh8jganp0u",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "rule_key",
+              "displayName": "rule_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "project_key",
+              "displayName": "project_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "priority",
+              "displayName": "priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "required_reviewers",
+              "displayName": "required_reviewers",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "path_globs_text",
+              "displayName": "path_globs_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "ac476c29-e757-4f34-a05a-e11972bc1955",
+      "name": "Записать правила в таблицу",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1280,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sourceItem = $('Разобрать новый конфиг').first()?.json ?? {};\nconst config = sourceItem.config ?? sourceItem;\nconst projects = config.projects ?? {};\n\nconst rows = [];\n\nfor (const [projectName, projectConfig] of Object.entries(projects)) {\n  const projectIds = Array.isArray(projectConfig?.projectIds)\n    ? projectConfig.projectIds\n    : Array.isArray(projectConfig?.gitlab_project_ids)\n      ? projectConfig.gitlab_project_ids\n      : [];\n\n  const minReviewers = Number(\n    projectConfig?.minReviewersCount\n    ?? projectConfig?.min_reviewers\n    ?? 0,\n  );\n  const maxReviewers = Number(\n    projectConfig?.maxReviewersCount\n    ?? projectConfig?.max_reviewers\n    ?? 0,\n  );\n\n  if (!projectIds.length) {\n    rows.push({\n      json: {\n        gitlab_project_id: null,\n        project_name: String(projectName ?? '').trim(),\n        min_reviewers: Number.isFinite(minReviewers) ? minReviewers : 0,\n        max_reviewers: Number.isFinite(maxReviewers) ? maxReviewers : 0,\n      },\n    });\n    continue;\n  }\n\n  for (const projectId of projectIds) {\n    const gitlabProjectId = Number(projectId ?? 0);\n\n    rows.push({\n      json: {\n        gitlab_project_id: Number.isFinite(gitlabProjectId) ? gitlabProjectId : null,\n        project_name: String(projectName ?? '').trim(),\n        min_reviewers: Number.isFinite(minReviewers) ? minReviewers : 0,\n        max_reviewers: Number.isFinite(maxReviewers) ? maxReviewers : 0,\n      },\n    });\n  }\n}\n\nreturn rows.filter((item) => item.json.project_name);"
+      },
+      "id": "344d2c88-da65-4df1-8461-3cc8e3b4710d",
+      "name": "Подготовить проекты для таблицы",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1712,
+        1152
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "DNRFSPJuDMPH3mcL",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e720b393-d98e-4696-a086-b42ec12f0f36",
+      "name": "Очистить таблицу review_projects",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1968,
+        1152
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Подготовить проекты для таблицы').all();"
+      },
+      "id": "f8e7dc7f-c239-4040-b42e-493bfdf6b590",
+      "name": "Вернуть проекты после очистки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1488,
+        1152
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "DNRFSPJuDMPH3mcL",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "gitlab_project_id",
+              "displayName": "gitlab_project_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "project_name",
+              "displayName": "project_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "min_reviewers",
+              "displayName": "min_reviewers",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "max_reviewers",
+              "displayName": "max_reviewers",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "a2322d63-e927-4f2a-9685-9dbb07423444",
+      "name": "Записать проекты в таблицу",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1280,
+        1152
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "2nKuiMiRBwcQdxlp",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "id": "87d5aff8-6d5f-408d-bc30-da0763b4c75a",
+      "name": "Получить пользователей для сброса нагрузки",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -2384,
+        1696
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst shuffle = (list) => {\n  const copy = [...list];\n  for (let index = copy.length - 1; index > 0; index -= 1) {\n    const swapIndex = Math.floor(Math.random() * (index + 1));\n    [copy[index], copy[swapIndex]] = [copy[swapIndex], copy[index]];\n  }\n  return copy;\n};\n\nconst users = items\n  .map((item) => item.json ?? {})\n  .map((row) => {\n    const username = String(row.username ?? '').trim();\n    const gitlabUserId = Number(row.gitlab_user_id ?? row.gitlabId ?? 0);\n\n    return {\n      username,\n      gitlab_user_id: Number.isFinite(gitlabUserId) ? gitlabUserId : 0,\n    };\n  })\n  .filter((user) => user.username);\n\nconst shuffledUsers = shuffle(users);\n\nreturn shuffledUsers.map((user, index) => ({\n  json: {\n    username: user.username,\n    gitlab_user_id: user.gitlab_user_id,\n    queue_order: index + 1,\n    assigned_total: 0,\n    assigned_weight_total: 0,\n    last_assigned_at: null,\n  },\n}));"
+      },
+      "id": "48f87983-49f2-4ca4-b5b9-faeaa131cb17",
+      "name": "Подготовить строки нагрузки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2176,
+        1696
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "hMlWhUw5ny8xNEf6",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ad7db05a-8879-4432-a3fd-a64082b12525",
+      "name": "Очистить таблицу review_user_load",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -2624,
+        1696
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Подготовить строки нагрузки').all();"
+      },
+      "id": "ea39ba93-d343-498b-9d98-f1f76e4a339d",
+      "name": "Вернуть строки нагрузки после очистки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1936,
+        1696
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "hMlWhUw5ny8xNEf6",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "username",
+              "displayName": "username",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "gitlab_user_id",
+              "displayName": "gitlab_user_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "display_name",
+              "displayName": "display_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "queue_order",
+              "displayName": "queue_order",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "assigned_total",
+              "displayName": "assigned_total",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "assigned_weight_total",
+              "displayName": "assigned_weight_total",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "last_assigned_at",
+              "displayName": "last_assigned_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "633862a2-7a02-4520-bfba-f5440346261d",
+      "name": "Записать строки нагрузки",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -1712,
+        1696
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Проверка на ошибки при заполнении полей тикета ветки и MR, а также названия MR в Гитлаб",
+        "height": 368,
+        "width": 2144,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1488,
+        0
+      ],
+      "typeVersion": 1,
+      "id": "1052c059-83d6-4278-a410-aaf6d4fd2e31",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## Выбрасывает ошибку и останавливает выполнение workflow",
+        "height": 528,
+        "width": 1872,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -416,
+        -576
+      ],
+      "typeVersion": 1,
+      "id": "577441c8-fb12-4340-8bca-3b486ecd7109",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## Каждое утро загружает конфиг из конфлюенс и раскладывает по таблицам",
+        "width": 352,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2848,
+        752
+      ],
+      "typeVersion": 1,
+      "id": "f94c6a6c-43f4-4afc-a7ba-3c72cc560d76",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "## Каждый понедельник сбрасывает подсчет нагрузки на ревьюверов",
+        "width": 416,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2864,
+        1488
+      ],
+      "typeVersion": 1,
+      "id": "66ad5875-2d78-48b7-812e-ab51ed61df6f",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.merge_request.is_failed_pipeline }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "id": "failed-pipeline-condition"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "is_failed_pipeline"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.merge_request.has_conflicts }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "id": "has-conflicts-condition"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "has_conflicts"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "bf35f55b-4943-4a26-b247-fbda32448490",
+      "name": "Определить причину остановки ревью",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1872,
+        1584
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "field-channel-pipeline",
+              "name": "channel",
+              "value": "={{ $json.merge_request.author.username }}",
+              "type": "string"
+            },
+            {
+              "id": "field-message-pipeline",
+              "name": "message",
+              "value": "=Не получилось автоматически назначить ревьюеров для MR \"{{ $json.merge_request.title }}\": пайплайн упал.\n\n- MR: {{ $json.merge_request.web_url }}\n- Задача: {{ $json.jira_data.key ? `https://jira.ivi.ru/browse/${$json.jira_data.key}` : '—' }}\n- Статус пайплайна: {{ $json.merge_request.head_pipeline?.status || $json.merge_request.pipeline?.status || 'unknown' }}\n\nКогда пайплайн станет successful, бот сможет назначить ревьюеров.",
+              "type": "string"
+            },
+            {
+              "id": "field-label-pipeline",
+              "name": "notification_label",
+              "value": "n8n_review_failed_pipeline_notification_sent",
+              "type": "string"
+            },
+            {
+              "id": "field-jira-key-pipeline",
+              "name": "jira_key",
+              "value": "={{ $json.jira_data.key }}",
+              "type": "string"
+            },
+            {
+              "id": "field-jira-labels-pipeline",
+              "name": "jira_labels",
+              "value": "={{ Array.isArray($json.jira_data?.fields?.labels) ? $json.jira_data.fields.labels : [] }}",
+              "type": "array"
+            }
+          ],
+          "assignments[1]": {
+            "value": "={{ 'Не получилось автоматически назначить ревьюеров для MR \"' + $json.merge_request.title + '\": пайплайн упал.\\n\\n- MR: ' + $json.merge_request.web_url + '\\n- Задача: ' + (($json.jira_data && $json.jira_data.key) ? ('https://jira.ivi.ru/browse/' + $json.jira_data.key) : '—') + '\\n- Статус пайплайна: ' + ((($json.merge_request.head_pipeline && $json.merge_request.head_pipeline.status) || ($json.merge_request.pipeline && $json.merge_request.pipeline.status)) || 'unknown') + '\\n\\nКогда пайплайн станет successful, бот сможет назначить ревьюеров.' }}",
+            "assignments[4]": {
+              "value": "={{ Array.isArray($json.jira_data && $json.jira_data.fields && $json.jira_data.fields.labels) ? $json.jira_data.fields.labels : [] }}"
+            }
+          },
+          "options": {}
+        },
+        "options": {}
+      },
+      "id": "3ae4cb96-5414-470c-9c73-8e36ce2cc03b",
+      "name": "Подготовить ЛС автору: пайплайн не успешен",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2112,
+        1472
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "field-channel-conflict",
+              "name": "channel",
+              "value": "={{ $json.merge_request.author.username }}",
+              "type": "string"
+            },
+            {
+              "id": "field-message-conflict",
+              "name": "message",
+              "value": "=Не получилось автоматически назначить ревьюеров для MR \"{{ $json.merge_request.title }}\": в MR есть конфликты.\n\n- MR: {{ $json.merge_request.web_url }}\n- Задача: {{ $json.jira_data.key ? `https://jira.ivi.ru/browse/${$json.jira_data.key}` : '—' }}\n- Отставание ветки: {{ $json.merge_request.diverged_commits_count ?? 'unknown' }} коммитов\n\nКогда конфликты будут устранены, бот сможет назначить ревьюеров.",
+              "type": "string"
+            },
+            {
+              "id": "field-label-conflict",
+              "name": "notification_label",
+              "value": "n8n_review_conflicts_notification_sent",
+              "type": "string"
+            },
+            {
+              "id": "field-jira-key-conflict",
+              "name": "jira_key",
+              "value": "={{ $json.jira_data.key }}",
+              "type": "string"
+            },
+            {
+              "id": "field-jira-labels-conflict",
+              "name": "jira_labels",
+              "value": "={{ Array.isArray($json.jira_data?.fields?.labels) ? $json.jira_data.fields.labels : [] }}",
+              "type": "array"
+            }
+          ],
+          "assignments[1]": {
+            "value": "={{ 'Не получилось автоматически назначить ревьюеров для MR \"' + $json.merge_request.title + '\": в MR есть конфликты.\\n\\n- MR: ' + $json.merge_request.web_url + '\\n- Задача: ' + (($json.jira_data && $json.jira_data.key) ? ('https://jira.ivi.ru/browse/' + $json.jira_data.key) : '—') + '\\n- Отставание ветки: ' + (($json.merge_request.diverged_commits_count !== undefined && $json.merge_request.diverged_commits_count !== null) ? $json.merge_request.diverged_commits_count : 'unknown') + ' коммитов\\n\\nКогда конфликты будут устранены, бот сможет назначить ревьюеров.' }}",
+            "assignments[4]": {
+              "value": "={{ Array.isArray($json.jira_data && $json.jira_data.fields && $json.jira_data.fields.labels) ? $json.jira_data.fields.labels : [] }}"
+            }
+          },
+          "options": {}
+        },
+        "options": {}
+      },
+      "id": "f918b242-ff05-4dd7-ae09-107e010ad643",
+      "name": "Подготовить ЛС автору: есть конфликты",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2112,
+        1728
+      ]
+    },
+    {
+      "parameters": {
+        "select": "user",
+        "user": "={{ $json.channel }}",
+        "text": "={{ $json.message }}"
+      },
+      "id": "db96de51-7860-4a54-8df0-28929e2d7aa7",
+      "name": "Отправить автору MR в личку",
+      "type": "@ivi/nodes-ivi.bb8",
+      "typeVersion": 1,
+      "position": [
+        2672,
+        1584
+      ],
+      "credentials": {
+        "PachcaApi": {
+          "id": "JgP7aNmyRiRU5DgV",
+          "name": "WebBotReview"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "62e9a346-721f-4fc1-a10b-94a38e708bee",
+              "leftValue": "={{ !!(($json.jira_data && $json.jira_data.fields && $json.jira_data.fields.customfield_22207) || '') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "18168593-5f8d-40dd-92e1-1e6f937a0768",
+      "name": "Сообщение о ревью уже отправляли?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3040,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.notification_label || !Array.isArray($json.jira_labels) ? true : !$json.jira_labels.includes($json.notification_label) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7d63314b-ae5a-46bd-83c2-006bcdad798d",
+      "name": "Уведомление еще не отправляли?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2368,
+        1584
+      ]
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "update",
+        "issueKey": "={{ $('Уведомление еще не отправляли?').itemMatching($itemIndex).json.jira_key }}",
+        "updateFields": {
+          "customFieldsUi": {
+            "customFieldsValues": [
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "labels",
+                  "mode": "id"
+                },
+                "fieldValue": "={{ [...new Set([...(Array.isArray($('Уведомление еще не отправляли?').itemMatching($itemIndex).json.jira_labels) ? $('Уведомление еще не отправляли?').itemMatching($itemIndex).json.jira_labels : []), $('Уведомление еще не отправляли?').itemMatching($itemIndex).json.notification_label])] }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "bb50b37f-e9cc-4df7-9e4f-78b645a26ff6",
+      "name": "Пометить уведомление в Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2912,
+        1584
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const getNodeJson = (nodeName) => {\n  try {\n    return $(nodeName).itemMatching($itemIndex).json || {};\n  } catch {\n    return {};\n  }\n};\n\nconst current = $json || {};\nconst assignedData = getNodeJson('Собрать итог назначения');\nconst checkedData = getNodeJson('Проверить данные MR');\n\nconst mergeRequest = current.merge_request || assignedData.merge_request || checkedData.merge_request || {};\nconst jiraData = current.jira_data || assignedData.jira_data || checkedData.jira_data || {};\nconst jiraKey = current.jira_key || current.jiraKey || jiraData.key || mergeRequest.jira_ticket_id || '';\nconst jiraUrl = mergeRequest.jira_ticket_url || (jiraKey ? `https://jira.ivi.ru/browse/${jiraKey}` : '');\nconst mrUrl = mergeRequest.web_url || current.url || assignedData.url || '';\nconst mrTitle = mergeRequest.title || current.summary || 'Без названия';\n\nconst pickReviewers = (...lists) => {\n  for (const list of lists) {\n    if (Array.isArray(list) && list.length) {\n      return list;\n    }\n  }\n  return [];\n};\n\nconst rawReviewers = pickReviewers(\n  current.final_reviewers,\n  current.selected_reviewers,\n  assignedData.final_reviewers,\n  assignedData.selected_reviewers,\n  mergeRequest.reviewers,\n);\n\nconst reviewers = rawReviewers\n  .filter(Boolean)\n  .map((reviewer) => ({\n    id: reviewer.id,\n    username: reviewer.username || reviewer.userName || reviewer.login || '',\n    name: reviewer.name || reviewer.display_name || reviewer.displayName || reviewer.username || '',\n    is_external: Boolean(reviewer.is_external ?? reviewer.isExternal),\n  }))\n  .filter((reviewer) => reviewer.id || reviewer.username || reviewer.name)\n  .filter((reviewer, index, list) => {\n    const key = reviewer.id || reviewer.username || reviewer.name;\n    return list.findIndex((candidate) => (candidate.id || candidate.username || candidate.name) === key) === index;\n  });\n\nconst externalReviewers = pickReviewers(\n  current.selected_external_reviewers,\n  current.external_reviewers,\n  assignedData.selected_external_reviewers,\n  assignedData.external_reviewers,\n);\n\nconst firstFilled = (...values) => values.find((value) => value !== undefined && value !== null && String(value).trim() !== '');\n\nconst complexityPoints = firstFilled(\n  current.complexity_points,\n  current.merge_request?.complexity_points,\n  assignedData.complexity_points,\n  assignedData.merge_request?.complexity_points,\n  checkedData.complexity_points,\n  checkedData.merge_request?.complexity_points,\n);\n\nconst changedFilesCount = firstFilled(\n  current.files_changed,\n  current.merge_request?.files_changed,\n  assignedData.files_changed,\n  assignedData.merge_request?.files_changed,\n  checkedData.files_changed,\n  checkedData.merge_request?.files_changed,\n  current.merge_request?.reviewContext?.changedFilesCount,\n  mergeRequest.reviewContext?.changedFilesCount,\n  current.merge_request?.changes_count,\n  mergeRequest.changes_count,\n);\n\nconst authorName = firstFilled(\n  current.reviewAuthorName,\n  mergeRequest.author_name,\n  mergeRequest.author?.username,\n  mergeRequest.author?.name,\n);\n\nconst authorText = authorName ? `@${String(authorName).trim().replace(/^@/, '')}` : 'автор';\nconst reviewersText = reviewers.length\n  ? reviewers.map((reviewer) => `@${(reviewer.username || reviewer.name || '').replace(/^@/, '')}`).join(', ')\n  : 'не указаны';\n\nconst lines = [\n  `MR ${authorText} \"${mrTitle}\" готов к ревью`,\n  reviewers.length ? `${reviewersText} посмотрите` : 'Ревьюеры не указаны',\n  '',\n  mrUrl || '—',\n  '',\n  jiraUrl ? `- Задача: ${jiraUrl}` : null,\n  complexityPoints !== undefined ? `- Сложность MR: \\`${complexityPoints}\\`` : null,\n  changedFilesCount !== undefined ? `- Количество измененных файлов: \\`${changedFilesCount}\\`` : null,\n].filter((line) => line !== null && line !== undefined);\n\nreturn {\n  json: {\n    ...current,\n    message: lines.join('\\n'),\n    text: lines.join('\\n'),\n    reviewers,\n    final_reviewers: reviewers,\n    selected_reviewers: reviewers,\n    selected_external_reviewers: externalReviewers,\n    external_reviewers: externalReviewers,\n    reviewer_ids: reviewers.map((reviewer) => reviewer.id).filter(Boolean),\n    complexity_points: complexityPoints,\n    merge_request: mergeRequest,\n    jira_data: jiraData,\n    jira_key: jiraKey,\n  },\n};"
+      },
+      "id": "c632cde3-5f57-43b2-ab21-5ad2578924f0",
+      "name": "Подготовить сообщение о ревью",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9120,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Уведомить автора МР в ЛС если проблема с МР до назначения ревьюверов",
+        "height": 224,
+        "width": 320,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1856,
+        1200
+      ],
+      "typeVersion": 1,
+      "id": "70be6880-6180-42fa-b0a6-c1d3bd6d46a7",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "jsCode": "const asArray = (value) => Array.isArray(value) ? value : [];\nconst toNumber = (value, fallback = null) => {\n  if (value === null || value === undefined || value === '') return fallback;\n  const parsed = Number(value);\n  return Number.isFinite(parsed) ? parsed : fallback;\n};\nconst normalizeReviewer = (raw) => {\n  if (!raw || typeof raw !== 'object') return null;\n  const gitlabUserId = toNumber(raw.gitlab_user_id ?? raw.gitlabUserId ?? raw.id, null);\n  const username = raw.username ? String(raw.username) : '';\n  const name = raw.name ?? raw.display_name ?? raw.displayName ?? username;\n  if (!gitlabUserId && !username) return null;\n  return {\n    id: gitlabUserId,\n    gitlab_user_id: gitlabUserId,\n    username,\n    name,\n    display_name: name,\n    is_external: Boolean(raw.is_external),\n  };\n};\nconst uniqReviewers = (reviewers) => {\n  const seen = new Set();\n  const result = [];\n  for (const reviewer of reviewers.map(normalizeReviewer).filter(Boolean)) {\n    const key = reviewer.gitlab_user_id ? `id:${reviewer.gitlab_user_id}` : `username:${reviewer.username}`;\n    if (seen.has(key)) continue;\n    seen.add(key);\n    result.push(reviewer);\n  }\n  return result;\n};\nconst findArray = (predicate) => {\n  for (const value of Object.values($json)) {\n    if (Array.isArray(value) && predicate(value)) {\n      return value;\n    }\n  }\n  return [];\n};\nconst assignmentState = $json.assignment_state ?? {};\nconst currentReviewers = uniqReviewers(asArray($json.current_reviewers).length ? $json.current_reviewers : asArray($json.merge_request?.reviewers));\nconst directRequiredTotal = [\n  assignmentState.target_count,\n  $json.required_reviewers_total,\n  $json.required_reviewers_count,\n  $json.required_total_reviewers,\n  $json.total_required_reviewers,\n  $json.target_reviewers_count,\n  $json.reviewers_target_count,\n  $json.reviewers_needed_total,\n  $json.final_required_reviewers,\n  $json.reviewers_required,\n].map((value) => toNumber(value, null)).find((value) => value !== null);\nconst matchedRules = asArray(assignmentState.matched_rules).length\n  ? assignmentState.matched_rules\n  : asArray($json.sorted_rules).length\n    ? $json.sorted_rules\n    : asArray($json.matched_rules).length\n      ? $json.matched_rules\n      : asArray($json.applicable_rules).length\n        ? $json.applicable_rules\n        : findArray((items) => items.some((item) => item && typeof item === 'object' && ('rule_key' in item || 'priority' in item)));\nconst projectRows = asArray($json.project_settings).length\n  ? $json.project_settings\n  : asArray($json.projects_settings).length\n    ? $json.projects_settings\n    : asArray($json.review_projects).length\n      ? $json.review_projects\n      : findArray((items) => items.some((item) => item && typeof item === 'object' && ('min_reviewers' in item || 'max_reviewers' in item)));\nconst projectId = toNumber($json.merge_request?.project_id, null);\nconst projectSettings = assignmentState.active_project\n  || projectRows.find((item) => toNumber(item.gitlab_project_id, null) === projectId)\n  || $json.project_settings_selected\n  || projectRows[0]\n  || {};\nlet requiredReviewersTotal = directRequiredTotal;\nif (requiredReviewersTotal === undefined || requiredReviewersTotal === null) {\n  const sumByRules = matchedRules.reduce((sum, rule) => sum + toNumber(rule?.profile_reviewers_count ?? rule?.required_reviewers, 0), 0);\n  const minReviewers = toNumber(projectSettings.min_reviewers, 0) ?? 0;\n  const maxReviewers = toNumber(projectSettings.max_reviewers, null);\n  requiredReviewersTotal = Math.max(sumByRules, minReviewers);\n  if (maxReviewers !== null) {\n    requiredReviewersTotal = Math.min(requiredReviewersTotal, maxReviewers);\n  }\n}\nrequiredReviewersTotal = Math.max(toNumber(requiredReviewersTotal, currentReviewers.length) ?? currentReviewers.length, 0);\nconst remainingReviewersNeeded = Math.max(requiredReviewersTotal - currentReviewers.length, 0);\nreturn { json: { ...$json, current_reviewers: currentReviewers, current_reviewers_count: currentReviewers.length, required_reviewers_total: requiredReviewersTotal, remaining_reviewers_needed: remainingReviewersNeeded } };"
+      },
+      "id": "f73dabe2-2064-4e21-b616-29b3ba4a5a84",
+      "name": "Посчитать сколько уже есть и сколько нужно добрать",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6816,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ Number($json.current_reviewers_count || 0) >= Number($json.required_reviewers_total || 0) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1b61122c-a44a-448f-96dc-8255e99d3295",
+      "name": "Ревьюеров уже хватает?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        7056,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $json || {};\nconst mergeRequest = source.merge_request || {};\nconst changes = Array.isArray(mergeRequest.changes) ? mergeRequest.changes : [];\n\nlet added = 0;\nlet deleted = 0;\n\nfor (const change of changes) {\n  const diff = String(change?.diff || '');\n  for (const line of diff.split('\\n')) {\n    if (line.startsWith('+++') || line.startsWith('---')) continue;\n    if (line.startsWith('+')) added += 1;\n    else if (line.startsWith('-')) deleted += 1;\n  }\n}\n\nconst changedLines = added + deleted;\nconst filesChangedRaw = Number(mergeRequest.changes_count);\nconst filesChanged = Number.isFinite(filesChangedRaw) ? filesChangedRaw : changes.length;\nconst complexityPoints = Math.max(1, changedLines + filesChanged * 10);\nconst reviewContext = {\n  ...(mergeRequest.reviewContext || {}),\n  changedFilesCount: mergeRequest.reviewContext?.changedFilesCount || String(filesChanged),\n  changedLinesCount: changedLines,\n  complexity_points: complexityPoints,\n};\n\nreturn {\n  json: {\n    ...source,\n    complexity_points: complexityPoints,\n    merge_request: {\n      ...mergeRequest,\n      changed_lines: changedLines,\n      files_changed: filesChanged,\n      complexity_points: complexityPoints,\n      reviewContext,\n    },\n  },\n};"
+      },
+      "id": "calc_mr_complexity_points",
+      "name": "Посчитать сложность MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2272,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Сложность MR считается так:\n\n`complexity_points = max(1, changed_lines + files_changed * 10)`\n\nГде:\n- `changed_lines` - все добавленные и удаленные строки по diff\n- `files_changed` - число измененных файлов",
+        "height": 300,
+        "width": 236,
+        "color": 7
+      },
+      "id": "note_mr_complexity_formula",
+      "name": "Заметка: Сложность MR",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2208,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ Number($json.current_reviewers_count || 0) > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f4a9caba-1324-420b-8e15-42bae510e377",
+      "name": "Нужно добрать ревьюеров?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        7296,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Если вручную назначили требуемое для проекта количество ревьюверов",
+        "width": 544,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        7264,
+        -224
+      ],
+      "typeVersion": 1,
+      "id": "0fc437be-ac51-4a11-8caf-80d202a1c218",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "## Если вручную назначили ревьюверов, но их количество меньше требуемого для проекта",
+        "width": 608,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        7280,
+        352
+      ],
+      "typeVersion": 1,
+      "id": "ba268288-8904-42de-ad8d-bbefd268ce3c",
+      "name": "Sticky Note6"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "draft-check-condition",
+              "leftValue": "={{ $json.merge_request && ($json.merge_request.draft === true || $json.merge_request.work_in_progress === true) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if_draft_mr",
+      "name": "MR draft?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2848,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "draft-label-not-set",
+              "leftValue": "={{ (($json.jira_data && $json.jira_data.fields && $json.jira_data.fields.labels) ? $json.jira_data.fields.labels : []).includes('n8n_draft_mr_notification_sent') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter_draft_message_not_sent",
+      "name": "Сообщение о draft уже отправляли?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        3392,
+        -656
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const current = $json || {};\nconst mergeRequest = current.merge_request || {};\nconst jiraData = current.jira_data || {};\nconst jiraKey = current.jira_key || jiraData.key || mergeRequest.jira_ticket_id || '';\nconst jiraUrl = jiraKey ? `https://jira.ivi.ru/browse/${jiraKey}` : '—';\nconst authorUsername = mergeRequest.author && mergeRequest.author.username ? `@${mergeRequest.author.username}` : '—';\nconst complexity = current.complexity_points ?? mergeRequest.complexity_points ?? null;\n\nconst messageLines = [\n  `Открыт draft MR \\\"${mergeRequest.title || 'Без названия'}\\\"`,\n  '',\n  `MR: ${mergeRequest.web_url || current.url || '—'}`,\n  `Задача: ${jiraUrl}`,\n  `Автор: ${authorUsername}`,\n];\n\nif (complexity !== null && complexity !== undefined && complexity !== '') {\n  messageLines.push(`Сложность MR: ${complexity}`);\n}\n\nmessageLines.push('');\nmessageLines.push('Пока MR находится в draft, ревьюверы автоматически не назначаются.');\n\nreturn {\n  json: {\n    ...current,\n    jira_key: jiraKey,\n    jira_labels: Array.isArray(jiraData.fields?.labels) ? jiraData.fields.labels : [],\n    draft_notification_label: 'n8n_draft_mr_notification_sent',\n    message: messageLines.join('\\n'),\n  },\n};"
+      },
+      "id": "prepare_draft_message",
+      "name": "Подготовить сообщение о draft MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3632,
+        -656
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channel": {
+          "__rl": true,
+          "value": "web-reviews",
+          "mode": "По имени"
+        },
+        "text": "={{ $json.message }}"
+      },
+      "id": "send_draft_message_to_chat",
+      "name": "Отправить сообщение в чат о draft MR",
+      "type": "@ivi/nodes-ivi.bb8",
+      "typeVersion": 1,
+      "position": [
+        3872,
+        -656
+      ],
+      "credentials": {
+        "PachcaApi": {
+          "id": "JgP7aNmyRiRU5DgV",
+          "name": "WebBotReview"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jiraVersion": "server",
+        "operation": "update",
+        "issueKey": "={{ $('Подготовить сообщение о draft MR').itemMatching($itemIndex).json.jira_key }}",
+        "updateFields": {
+          "customFieldsUi": {
+            "customFieldsValues": [
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "labels",
+                  "mode": "id"
+                },
+                "fieldValue": "={{ [...new Set([...(Array.isArray($('Подготовить сообщение о draft MR').itemMatching($itemIndex).json.jira_labels) ? $('Подготовить сообщение о draft MR').itemMatching($itemIndex).json.jira_labels : []), $('Подготовить сообщение о draft MR').itemMatching($itemIndex).json.draft_notification_label])] }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "mark_draft_message_in_jira",
+      "name": "Пометить draft в Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4112,
+        -656
+      ],
+      "credentials": {
+        "jiraSoftwareServerApi": {
+          "id": "YiEH8Q02saAbHg6P",
+          "name": "[web] Jira SW Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Draft MR",
+        "width": 262,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3360,
+        -832
+      ],
+      "typeVersion": 1,
+      "id": "fc5262ab-5756-41aa-95de-2bf6ca6f3715",
+      "name": "Sticky Note7"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.merge_request.author_name }}",
+              "rightValue": "stormbot",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ba37ac2f-f32c-4be1-8c46-36131c5c9357",
+      "name": "Автор MR не stormbot?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2656,
+        352
+      ]
+    }
+  ],
+  "pinData": {
+    "Schedule Trigger": [
+      {
+        "json": {
+          "timestamp": "2026-03-18T20:00:00.004+03:00",
+          "Readable date": "March 18th 2026, 8:00:00 pm",
+          "Readable time": "8:00:00 pm",
+          "Day of week": "Wednesday",
+          "Year": "2026",
+          "Month": "March",
+          "Day of month": "18",
+          "Hour": "20",
+          "Minute": "00",
+          "Second": "00",
+          "Timezone": "Europe/Moscow (UTC+03:00)"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Триггер: задачи в ревью": {
+      "main": [
+        [
+          {
+            "node": "Получить тикеты в ревью из Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить тикеты в ревью из Jira": {
+      "main": [
+        [
+          {
+            "node": "Взять ссылки на MR из тикета",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Взять ссылки на MR из тикета": {
+      "main": [
+        [
+          {
+            "node": "Разделить тикеты по MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Разделить тикеты по MR": {
+      "main": [
+        [
+          {
+            "node": "Подготовить данные тикета и MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить данные тикета и MR": {
+      "main": [
+        [
+          {
+            "node": "Оставить один тикет на MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Оставить один тикет на MR": {
+      "main": [
+        [
+          {
+            "node": "Пропустить тикеты с ошибкой MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пропустить тикеты с ошибкой MR": {
+      "main": [
+        [
+          {
+            "node": "Пропустить тикеты с ошибкой ветки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пропустить тикеты с ошибкой ветки": {
+      "main": [
+        [
+          {
+            "node": "Проверить поле Ветка в Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверить поле Ветка в Jira": {
+      "main": [
+        [
+          {
+            "node": "Поле Ветка заполнено правильно?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Поле Ветка заполнено правильно?": {
+      "main": [
+        [
+          {
+            "node": "Ссылка на MR указана?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Получить исполнителя для ошибки ветки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить исполнителя для ошибки ветки": {
+      "main": [
+        [
+          {
+            "node": "Пометить ошибку ветки в Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пометить ошибку ветки в Jira": {
+      "main": [
+        [
+          {
+            "node": "Остановить workflow с ошибкой ветки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ссылка на MR указана?": {
+      "main": [
+        [
+          {
+            "node": "Получить MR для ранней проверки",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Получить исполнителя для ошибки ссылки на MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить исполнителя для ошибки ссылки на MR": {
+      "main": [
+        [
+          {
+            "node": "Пометить ошибку ссылки на MR в Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пометить ошибку ссылки на MR в Jira": {
+      "main": [
+        [
+          {
+            "node": "Остановить workflow с ошибкой ссылки на MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить MR для ранней проверки": {
+      "main": [
+        [
+          {
+            "node": "Остановить при ошибке ранней загрузки MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Остановить при ошибке ранней загрузки MR": {
+      "main": [
+        [
+          {
+            "node": "Сверить Jira key с MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сверить Jira key с MR": {
+      "main": [
+        [
+          {
+            "node": "Есть ошибка в Jira key MR?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Есть ошибка в Jira key MR?": {
+      "main": [
+        [
+          {
+            "node": "Получить исполнителя для ошибки MR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Получить id проекта GitLab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить исполнителя для ошибки MR": {
+      "main": [
+        [
+          {
+            "node": "Пометить ошибку MR в Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пометить ошибку MR в Jira": {
+      "main": [
+        [
+          {
+            "node": "Остановить workflow с ошибкой MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить id проекта GitLab": {
+      "main": [
+        [
+          {
+            "node": "Получить MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить MR": {
+      "main": [
+        [
+          {
+            "node": "Подготовить данные MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить данные MR": {
+      "main": [
+        [
+          {
+            "node": "Есть данные MR?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить changes MR": {
+      "main": [
+        [
+          {
+            "node": "Остановить при ошибке загрузки MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Остановить при ошибке загрузки MR": {
+      "main": [
+        [
+          {
+            "node": "Собрать MR после changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Есть данные MR?": {
+      "main": [
+        [
+          {
+            "node": "Получить changes MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить список отпускников": {
+      "main": [
+        [
+          {
+            "node": "Собрать отпускников",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать отпускников": {
+      "main": [
+        [
+          {
+            "node": "Объединить с отпускниками",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Объединить с отпускниками": {
+      "main": [
+        [
+          {
+            "node": "Объединить с нагрузкой",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить нагрузку ревьюеров": {
+      "main": [
+        [
+          {
+            "node": "Собрать нагрузку ревьюеров",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать нагрузку ревьюеров": {
+      "main": [
+        [
+          {
+            "node": "Объединить с нагрузкой",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Объединить с нагрузкой": {
+      "main": [
+        [
+          {
+            "node": "Объединить с пользователями",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить пользователей ревью из таблицы": {
+      "main": [
+        [
+          {
+            "node": "Собрать пользователей ревью",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать пользователей ревью": {
+      "main": [
+        [
+          {
+            "node": "Объединить с пользователями",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Объединить с пользователями": {
+      "main": [
+        [
+          {
+            "node": "Объединить с правилами",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить правила назначения": {
+      "main": [
+        [
+          {
+            "node": "Собрать правила назначения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать правила назначения": {
+      "main": [
+        [
+          {
+            "node": "Объединить с правилами",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Объединить с правилами": {
+      "main": [
+        [
+          {
+            "node": "Объединить с проектами",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить настройки проектов": {
+      "main": [
+        [
+          {
+            "node": "Собрать настройки проектов",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать настройки проектов": {
+      "main": [
+        [
+          {
+            "node": "Объединить с проектами",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Объединить с проектами": {
+      "main": [
+        [
+          {
+            "node": "Подготовить данные для назначения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить данные для назначения": {
+      "main": [
+        [
+          {
+            "node": "Исключить автора и отпускников",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Исключить автора и отпускников": {
+      "main": [
+        [
+          {
+            "node": "Найти правила по файлам",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Найти правила по файлам": {
+      "main": [
+        [
+          {
+            "node": "Отсортировать правила по приоритету",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Отсортировать правила по приоритету": {
+      "main": [
+        [
+          {
+            "node": "Посчитать сколько нужно профильных",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Посчитать сколько нужно профильных": {
+      "main": [
+        [
+          {
+            "node": "Применить лимиты проекта",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Выбрать профильных ревьюеров": {
+      "main": [
+        [
+          {
+            "node": "Понять сколько еще нужно",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Понять сколько еще нужно": {
+      "main": [
+        [
+          {
+            "node": "Выбрать ревьюеров из общего пула",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Выбрать ревьюеров из общего пула": {
+      "main": [
+        [
+          {
+            "node": "Проверить что ревьюеров хватило",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверить что ревьюеров хватило": {
+      "main": [
+        [
+          {
+            "node": "Собрать итог назначения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать итог назначения": {
+      "main": [
+        [
+          {
+            "node": "Обновить MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Обновить MR": {
+      "main": [
+        [
+          {
+            "node": "Подготовить обновление нагрузки",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Подготовить сообщение о ревью",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Отправить сообщение в чат о ревью": {
+      "main": [
+        [
+          {
+            "node": "Записать id треда в Jira",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Проверить внешних ревьюеров",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверить внешних ревьюеров": {
+      "main": [
+        [
+          {
+            "node": "Пингануть внешних ревьюеров",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить обновление нагрузки": {
+      "main": [
+        [
+          {
+            "node": "Обновить нагрузку ревьюеров",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Триггер: утренний синк конфига": {
+      "main": [
+        [
+          {
+            "node": "Загрузить новый конфиг из Confluence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Загрузить новый конфиг из Confluence": {
+      "main": [
+        [
+          {
+            "node": "Разобрать новый конфиг",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Разобрать новый конфиг": {
+      "main": [
+        [
+          {
+            "node": "Очистить таблицу review_users",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Очистить таблицу review_assignment_rules",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Очистить таблицу review_projects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить пользователей для таблицы": {
+      "main": [
+        [
+          {
+            "node": "Вернуть пользователей после очистки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Вернуть пользователей после очистки": {
+      "main": [
+        [
+          {
+            "node": "Записать пользователей в таблицу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить правила для таблицы": {
+      "main": [
+        [
+          {
+            "node": "Вернуть правила после очистки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Вернуть правила после очистки": {
+      "main": [
+        [
+          {
+            "node": "Записать правила в таблицу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить проекты для таблицы": {
+      "main": [
+        [
+          {
+            "node": "Вернуть проекты после очистки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Вернуть проекты после очистки": {
+      "main": [
+        [
+          {
+            "node": "Записать проекты в таблицу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Получить пользователей для сброса нагрузки": {
+      "main": [
+        [
+          {
+            "node": "Подготовить строки нагрузки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить строки нагрузки": {
+      "main": [
+        [
+          {
+            "node": "Вернуть строки нагрузки после очистки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Вернуть строки нагрузки после очистки": {
+      "main": [
+        [
+          {
+            "node": "Записать строки нагрузки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Очистить таблицу review_users": {
+      "main": [
+        [
+          {
+            "node": "Подготовить пользователей для таблицы",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Очистить таблицу review_assignment_rules": {
+      "main": [
+        [
+          {
+            "node": "Подготовить правила для таблицы",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Очистить таблицу review_projects": {
+      "main": [
+        [
+          {
+            "node": "Подготовить проекты для таблицы",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Триггер: понедельник сброс нагрузки": {
+      "main": [
+        [
+          {
+            "node": "Очистить таблицу review_user_load",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Определить причину остановки ревью": {
+      "main": [
+        [
+          {
+            "node": "Подготовить ЛС автору: пайплайн не успешен",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Подготовить ЛС автору: есть конфликты",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пайплайн успешен и нет конфликтов?": {
+      "main": [
+        [
+          {
+            "node": "Получить список отпускников",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Получить нагрузку ревьюеров",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Получить пользователей ревью из таблицы",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Получить правила назначения",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Получить настройки проектов",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Объединить с отпускниками",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Определить причину остановки ревью",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Очистить таблицу review_user_load": {
+      "main": [
+        [
+          {
+            "node": "Получить пользователей для сброса нагрузки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить ЛС автору: пайплайн не успешен": {
+      "main": [
+        [
+          {
+            "node": "Уведомление еще не отправляли?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить ЛС автору: есть конфликты": {
+      "main": [
+        [
+          {
+            "node": "Уведомление еще не отправляли?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Уведомление еще не отправляли?": {
+      "main": [
+        [
+          {
+            "node": "Отправить автору MR в личку",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Отправить автору MR в личку": {
+      "main": [
+        [
+          {
+            "node": "Пометить уведомление в Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить сообщение о ревью": {
+      "main": [
+        [
+          {
+            "node": "Отправить сообщение в чат о ревью",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Применить лимиты проекта": {
+      "main": [
+        [
+          {
+            "node": "Посчитать сколько уже есть и сколько нужно добрать",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Посчитать сколько уже есть и сколько нужно добрать": {
+      "main": [
+        [
+          {
+            "node": "Ревьюеров уже хватает?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ревьюеров уже хватает?": {
+      "main": [
+        [
+          {
+            "node": "Подготовить сообщение о ревью",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Нужно добрать ревьюеров?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать MR после changes": {
+      "main": [
+        [
+          {
+            "node": "Посчитать сложность MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Посчитать сложность MR": {
+      "main": [
+        [
+          {
+            "node": "Проверить данные MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Нужно добрать ревьюеров?": {
+      "main": [
+        [
+          {
+            "node": "Понять сколько еще нужно",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Выбрать профильных ревьюеров",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MR draft?": {
+      "main": [
+        [
+          {
+            "node": "Сообщение о draft уже отправляли?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Сообщение о ревью уже отправляли?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сообщение о draft уже отправляли?": {
+      "main": [
+        [
+          {
+            "node": "Подготовить сообщение о draft MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить сообщение о draft MR": {
+      "main": [
+        [
+          {
+            "node": "Отправить сообщение в чат о draft MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Отправить сообщение в чат о draft MR": {
+      "main": [
+        [
+          {
+            "node": "Пометить draft в Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверить данные MR": {
+      "main": [
+        [
+          {
+            "node": "Автор MR не stormbot?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Автор MR не stormbot?": {
+      "main": [
+        [
+          {
+            "node": "MR draft?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сообщение о ревью уже отправляли?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Пайплайн успешен и нет конфликтов?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "GQSQOTZno60RTUMV"
+  },
+  "versionId": "ddaa9fa6-d2ba-45ab-8301-2405dd0bb43b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "6c9075b72f4f08c94879b3924901622dac5a292fee44553237f0ae9ec0518254"
+  },
+  "id": "CkVmOmkBSp97QS3FohPnw",
+  "tags": [
+    {
+      "updatedAt": "2025-01-30T16:54:47.944Z",
+      "createdAt": "2025-01-30T16:54:47.944Z",
+      "id": "VSdlpjjS5bnOcYdS",
+      "name": "review"
+    }
+  ]
+}
